@@ -120,6 +120,7 @@ pub enum Body {
     Recurrence(recur::Recurrence),
     Seq(recur::SeqBody),
     Head(stmt::Head),
+    Nest(nest::Nest),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -302,6 +303,12 @@ impl Kernel {
         Ok(k)
     }
 
+    pub fn nest(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: nest::Nest) -> Result<Kernel, String> {
+        let k = Kernel { name, target: *t, params, threads, smem_bytes: 0, body: Body::Nest(body) };
+        k.validate()?;
+        Ok(k)
+    }
+
     pub fn seq(t: &Target, name: &'static str, threads: u32, params: Vec<Param>, body: recur::SeqBody) -> Result<Kernel, String> {
         let k = Kernel { name, target: *t, params, threads: pick_threads(t, threads), smem_bytes: 0, body: Body::Seq(body) };
         k.validate()?;
@@ -362,7 +369,7 @@ impl Kernel {
             Body::RmsNorm { sum, .. } | Body::RmsNormSegment { sum, .. } | Body::AddRmsNorm { sum, .. } | Body::NormAdd { sum, .. } => sum.needs().to_vec(),
             Body::Compose(c) => c.sum.map(|s| s.needs().to_vec()).unwrap_or_default(),
             Body::Scan(_) => vec![Feature::WarpShuffle],
-            Body::Rows(_) => vec![],
+            Body::Rows(_) | Body::Nest(_) => vec![],
             Body::Recurrence(_) | Body::Seq(_) | Body::Head(_) => vec![Feature::WarpShuffle],
             Body::GatedActivation { .. } | Body::Pointwise { .. } | Body::Add { .. } => vec![],
         }
@@ -463,6 +470,10 @@ impl Kernel {
                 h.check(&self.params)?;
                 &roles
             }
+            Body::Nest(n) => {
+                n.check(&self.params)?;
+                &roles
+            }
             Body::GatedActivation { width, .. } => {
                 if *width == 0 {
                     return Err(format!("{}: width must be positive", self.name));
@@ -531,6 +542,9 @@ impl Kernel {
                 let _ = write!(s, "\n  {}", c.describe());
             }
             Body::Head(c) => {
+                let _ = write!(s, "\n  {}", c.describe());
+            }
+            Body::Nest(c) => {
                 let _ = write!(s, "\n  {}", c.describe());
             }
             Body::GatedActivation { width, act } => {

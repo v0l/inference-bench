@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use toml::Value;
 
 pub const KIND: &str = "kir-kernel";
+pub const LIBRARY: &str = "kir-library";
 
 pub const ROW_FAMILIES: [&str; 21] = [
     "block_gather",
@@ -110,6 +111,8 @@ pub struct Description {
     pub symbol: Vec<SymbolDesc>,
     #[serde(default)]
     pub step: Vec<StepDesc>,
+    #[serde(default)]
+    pub nest: Option<crate::nest::NestDesc>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -1649,6 +1652,7 @@ impl Description {
         if self.family != "compose"
             && self.family != "scan_attention"
             && self.family != "head"
+            && self.family != "nest"
             && !ROW_FAMILIES.contains(&self.family.as_str())
             && !SEQ_FAMILIES.contains(&self.family.as_str())
             && (self.rows.is_some() || !self.param.is_empty() || !self.consts.is_empty() || !self.stage.is_empty())
@@ -1673,6 +1677,10 @@ impl Description {
         match self.family.as_str() {
             "compose" => self.compose(t, shape),
             "head" => self.head_kernel(t, shape),
+            "nest" => {
+                let nest = self.nest.as_ref().ok_or_else(|| format!("{}: family nest needs [nest]", self.name))?;
+                Kernel::nest(t, name, threads, self.params()?, nest.build(name)?)
+            }
             "scan_attention" => self.scan(t, shape),
             f if ROW_FAMILIES.contains(&f) => self.row_kernel(t, shape),
             f if SEQ_FAMILIES.contains(&f) => self.seq_kernel(t, shape),

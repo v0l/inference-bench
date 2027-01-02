@@ -1,18 +1,8 @@
 use crate::expr::Expr;
 use crate::layout::Dialect;
-use crate::nest::{Axis, Fold, Nest, Read, read_name, reduce_name};
+use crate::nest::{Axis, Fold, Nest, Read, dim_name, read_name, reduce_name};
 use crate::stmt::Ex;
-
-pub const THREADS: u32 = 256;
-
-pub struct NestSource {
-    pub name: String,
-    pub text: crate::KirSource,
-    pub buffers: Vec<String>,
-    ranks: Vec<usize>,
-    pub ints: Vec<String>,
-    pub floats: Vec<String>,
-}
+use crate::{Access, Kernel, Param};
 
 fn ident(n: &str) -> String {
     format!("v_{n}")
@@ -69,70 +59,70 @@ fn loops(axes: &[Axis], buffers: &[String], inner: &str) -> Result<String, Strin
     })
 }
 
-pub fn emit_nest(nest: &Nest) -> Result<NestSource, String> {
-    let buffers = nest.buffers();
-    let symbols: Vec<String> = nest.symbols();
-    let mut whole = Vec::new();
-    let integer = nest.integer_symbols();
-    let mut floats = Vec::new();
-    for s in symbols {
-        if integer.contains(&s) { whole.push(s) } else { floats.push(s) }
+impl Nest {
+    fn rank(&self, buf: &str) -> usize {
+        self.reads.iter().filter(|r| r.buf == buf).map(|r| r.at.len()).max().unwrap_or(1)
     }
-    let mut body = String::new();
-    for (i, s) in whole.iter().enumerate() {
-        body += &format!("const int {} = q[{i}];\n", ident(s));
-    }
-    for (i, s) in floats.iter().enumerate() {
-        body += &format!("const float {} = g[{i}];\n", ident(s));
-    }
-    let mut at = whole.len();
-    let rank = |b: &str| nest.reads.iter().filter(|r| r.buf == b).map(|r| r.at.len()).max().unwrap_or(1);
-    for (b, name) in buffers.iter().enumerate() {
-        for d in 0..rank(name) {
-            body += &format!("const int d{b}_{d} = q[{at}];\n");
+
+    pub(super) fn emit_cuda(&self, k: &Kernel) -> Result<String, String> {
+        let buffers = inputs(&k.params);
+        let whole: Vec<String> = self.ints.iter().cloned().chain((0..self.dims.len()).map(dim_name)).collect();
+        let mut body = String::new();
+        for (i, s) in whole.iter().enumerate() {
+            body += &format!("const int {} = q[{i}];\n", ident(s));
+        }
+        for (i, s) in self.floats.iter().enumerate() {
+            body += &format!("const float {} = g[{i}];\n", ident(s));
+        }
+        let mut at = whole.len();
+        for (b, name) in buffers.iter().enumerate() {
+            for d in 0..self.rank(name) {
+                body += &format!("const int d{b}_{d} = q[{at}];\n");
+                at += 1;
+            }
+        }
+        for d in 0..self.out.at.len() {
+            body += &format!("const int o_{d} = q[{at}];\n");
             at += 1;
         }
+        body += "long long id = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
+        let extents: Vec<String> = self.axes.iter().map(|a| index(&a.extent, &buffers)).collect::<Result<_, _>>()?;
+        for (a, n) in self.axes.iter().zip(&extents).rev() {
+            body += &format!("const int {} = (int)(id % max({n}, 1)); id /= max({n}, 1);\n", ident(&a.name));
+        }
+        let empty: Vec<String> = extents.iter().map(|n| format!("{n} <= 0")).chain(["id > 0".to_string()]).collect();
+        body += &format!("if ({}) return;\n", empty.join(" || "));
+        for (i, r) in self.reduces.iter().enumerate() {
+            let acc = ident(&reduce_name(i));
+            let loads: String = used(&r.value, self.reads.len()).into_iter().map(|i| load(i, &self.reads[i], &buffers)).collect::<Result<_, _>>()?;
+            let v = value(&r.value)?;
+            let (start, step) = match r.fold {
+                Fold::Sum => ("0.0f", format!("{acc} += {v};\n")),
+                Fold::Max => ("-3.4028234e38f", format!("{acc} = fmaxf({acc}, {v});\n")),
+            };
+            body += &format!("float {acc} = {start};\n{}", loops(&r.axes, &buffers, &format!("{loads}{step}"))?);
+        }
+        for i in used(&self.value, self.reads.len()) {
+            body += &load(i, &self.reads[i], &buffers)?;
+        }
+        let off = self.out.at.iter().enumerate().try_fold("0LL".to_string(), |off, (d, e)| Ok::<_, String>(format!("({off} * o_{d} + {})", index(e, &buffers)?)))?;
+        body += &format!("out[{off}] = {};\n", value(&self.value)?);
+        let args: String = (0..buffers.len()).map(|b| format!("const float* b{b}, ")).collect();
+        Ok(format!("extern \"C\" __global__ void {}({args}float* out, const int* q, const float* g) {{\n{body}}}\n", k.name))
     }
-    for d in 0..nest.out.at.len() {
-        body += &format!("const int o_{d} = q[{at}];\n");
-        at += 1;
-    }
-    body += "long long id = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
-    let extents: Vec<String> = nest.axes.iter().map(|a| index(&a.extent, &buffers)).collect::<Result<_, _>>()?;
-    for (a, n) in nest.axes.iter().zip(&extents).rev() {
-        body += &format!("const int {} = (int)(id % max({n}, 1)); id /= max({n}, 1);\n", ident(&a.name));
-    }
-    let empty: Vec<String> = extents.iter().map(|n| format!("{n} <= 0")).chain(["id > 0".to_string()]).collect();
-    body += &format!("if ({}) return;\n", empty.join(" || "));
-    for (i, r) in nest.reduces.iter().enumerate() {
-        let acc = ident(&reduce_name(i));
-        let loads: String = used(&r.value, nest.reads.len()).into_iter().map(|i| load(i, &nest.reads[i], &buffers)).collect::<Result<_, _>>()?;
-        let v = value(&r.value)?;
-        let (start, step) = match r.fold {
-            Fold::Sum => ("0.0f", format!("{acc} += {v};\n")),
-            Fold::Max => ("-3.4028234e38f", format!("{acc} = fmaxf({acc}, {v});\n")),
-        };
-        body += &format!("float {acc} = {start};\n{}", loops(&r.axes, &buffers, &format!("{loads}{step}"))?);
-    }
-    for i in used(&nest.value, nest.reads.len()) {
-        body += &load(i, &nest.reads[i], &buffers)?;
-    }
-    let off = nest.out.at.iter().enumerate().try_fold("0LL".to_string(), |off, (d, e)| Ok::<_, String>(format!("({off} * o_{d} + {})", index(e, &buffers)?)))?;
-    body += &format!("out[{off}] = {};\n", value(&nest.value)?);
-    let name = format!("nest_{}", &crate::fnv(body.bytes())[..12]);
-    let args: String = (0..buffers.len()).map(|b| format!("const float* b{b}, ")).collect();
-    let text = format!("extern \"C\" __global__ void {name}({args}float* out, const int* q, const float* g) {{\n{body}}}\n");
-    Ok(NestSource { name, text: crate::KirSource::emitted(text), ranks: buffers.iter().map(|b| rank(b)).collect(), buffers, ints: whole, floats })
-}
 
-impl NestSource {
-    pub fn arguments(&self, bound: &crate::nest::Bound) -> Result<(Vec<i32>, Vec<f32>), String> {
-        let mut ints: Vec<i32> = self.ints.iter().map(|s| bound.symbol(s).map(|v| v as i32)).collect::<Result<_, _>>()?;
-        for (b, rank) in self.buffers.iter().zip(&self.ranks) {
-            ints.extend(bound.dims_of(b)?.iter().take(*rank).map(|d| *d as i32));
+    pub fn launch_values(&self, params: &[Param], bound: &crate::nest::Bound) -> Result<(Vec<i32>, Vec<f32>), String> {
+        let whole = self.ints.iter().cloned().chain((0..self.dims.len()).map(dim_name));
+        let mut ints: Vec<i32> = whole.map(|s| bound.symbol(&s).map(|v| v as i32)).collect::<Result<_, _>>()?;
+        for b in inputs(params) {
+            ints.extend(bound.dims_of(&b)?.iter().take(self.rank(&b)).map(|d| *d as i32));
         }
         ints.extend(bound.out_dims.iter().map(|d| *d as i32));
         let floats = self.floats.iter().map(|s| bound.symbol(s).map(|v| v as f32)).collect::<Result<_, _>>()?;
         Ok((ints, floats))
     }
+}
+
+pub fn inputs(params: &[Param]) -> Vec<String> {
+    params.iter().filter(|p| p.access == Access::Read).map(|p| p.name.to_string()).collect()
 }

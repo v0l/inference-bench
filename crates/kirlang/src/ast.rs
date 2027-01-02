@@ -57,6 +57,7 @@ pub enum Shape {
     Group,
     Scan,
     Head,
+    Nest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +182,14 @@ impl BinOp {
 pub struct Access {
     pub buf: Name,
     pub index: Expr,
+    pub more: Vec<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub name: Name,
+    pub args: Vec<Name>,
+    pub body: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +200,7 @@ pub enum Expr {
     Bin(BinOp, Box<Expr>, Box<Expr>, Span),
     Call(Name, Vec<Expr>),
     Index(Box<Access>),
+    Fold(Reduce, Vec<(Name, Expr)>, Box<Expr>, Span),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,19 +230,22 @@ pub struct Kernel {
     pub extent: Size,
     pub shape: Shape,
     pub threads: Size,
+    pub axes: Vec<(Name, Expr)>,
+    pub functions: Vec<Function>,
     pub items: Vec<Item>,
     pub span: Span,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
+    pub functions: Vec<Function>,
     pub kernels: Vec<Kernel>,
 }
 
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Expr::Num(_, s) | Expr::Neg(_, s) | Expr::Bin(_, _, _, s) => *s,
+            Expr::Num(_, s) | Expr::Neg(_, s) | Expr::Bin(_, _, _, s) | Expr::Fold(_, _, _, s) => *s,
             Expr::Name(n) | Expr::Call(n, _) => n.span,
             Expr::Index(a) => a.buf.span,
         }
@@ -255,7 +268,11 @@ impl Expr {
                 b.walk(f);
             }
             Expr::Call(_, args) => args.iter().for_each(|a| a.walk(f)),
-            Expr::Index(a) => a.index.walk(f),
+            Expr::Index(a) => std::iter::once(&a.index).chain(&a.more).for_each(|i| i.walk(f)),
+            Expr::Fold(_, axes, body, _) => {
+                axes.iter().for_each(|a| a.1.walk(f));
+                body.walk(f);
+            }
             Expr::Num(..) | Expr::Name(_) => {}
         }
     }
@@ -274,7 +291,8 @@ impl Expr {
                 format!("{} {} {}", child(a, a.prec() < op.prec() || (chain && a.prec() == 3)), op.text(), child(b, b.prec() <= op.prec()))
             }
             Expr::Call(n, args) => format!("{}({})", call(&n.text), args.iter().map(|a| a.render(call)).collect::<Vec<_>>().join(", ")),
-            Expr::Index(a) => format!("{}[{}]", a.buf.text, a.index.render(call)),
+            Expr::Fold(op, axes, body, _) => format!("{}({}: {})", if *op == Reduce::Sum { "sum" } else { "max" }, axes_text(axes, call), body.render(call)),
+            Expr::Index(a) => format!("{}[{}]", a.buf.text, a.at_text(call)),
         }
     }
 
@@ -296,6 +314,11 @@ impl Expr {
                 args.iter_mut().for_each(Expr::erase);
             }
             Expr::Index(a) => a.erase(),
+            Expr::Fold(_, axes, body, s) => {
+                *s = Span::default();
+                erase_axes(axes);
+                body.erase();
+            }
         }
     }
 }
@@ -304,12 +327,16 @@ impl Access {
     fn erase(&mut self) {
         self.buf.span = Span::default();
         self.index.erase();
+        self.more.iter_mut().for_each(Expr::erase);
     }
 }
 
 impl Module {
     pub fn erase_spans(&mut self) {
+        self.functions.iter_mut().for_each(Function::erase);
         for k in &mut self.kernels {
+            erase_axes(&mut k.axes);
+            k.functions.iter_mut().for_each(Function::erase);
             k.span = Span::default();
             k.name.span = Span::default();
             for item in &mut k.items {
@@ -389,6 +416,7 @@ impl Shape {
             Shape::Group => "group",
             Shape::Scan => "scan",
             Shape::Head => "head",
+            Shape::Nest => "nest",
         }
     }
 }
@@ -434,6 +462,21 @@ fn guarded_text(item: &Item) -> String {
     }
 }
 
+fn erase_axes(axes: &mut [(Name, Expr)]) {
+    for (n, e) in axes {
+        n.span = Span::default();
+        e.erase();
+    }
+}
+
+impl Function {
+    fn erase(&mut self) {
+        self.name.span = Span::default();
+        self.args.iter_mut().for_each(|a| a.span = Span::default());
+        self.body.erase();
+    }
+}
+
 fn erase_item(item: &mut Item) {
     match item {
         Item::Let { name, rhs, .. } => {
@@ -454,13 +497,27 @@ fn erase_item(item: &mut Item) {
     }
 }
 
+fn axes_text(axes: &[(Name, Expr)], call: &dyn Fn(&str) -> String) -> String {
+    axes.iter().map(|(n, e)| format!("{} < {}", n.text, e.render(call))).collect::<Vec<_>>().join(", ")
+}
+
+impl Access {
+    fn at_text(&self, call: &dyn Fn(&str) -> String) -> String {
+        std::iter::once(&self.index).chain(&self.more).map(|i| i.render(call)).collect::<Vec<_>>().join(", ")
+    }
+}
+
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for d in &self.functions {
+            writeln!(f, "fn {}({}) = {};", d.name.text, d.args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(", "), d.body)?;
+        }
         for (n, k) in self.kernels.iter().enumerate() {
-            if n > 0 {
+            if n > 0 || !self.functions.is_empty() {
                 writeln!(f)?;
             }
-            writeln!(f, "kernel {} over {} per {} threads {} {{", k.name.text, k.extent, k.shape.word(), k.threads)?;
+            let extent = if k.shape == Shape::Nest { axes_text(&k.axes, &|n| n.to_string()) } else { k.extent.to_string() };
+            writeln!(f, "kernel {} over {} per {} threads {} {{", k.name.text, extent, k.shape.word(), k.threads)?;
             for item in &k.items {
                 match item {
                     Item::Param { name, ty, role, mode } => writeln!(f, "    param {}: {ty} {} {};", name.text, role.word(), mode.word())?,
@@ -488,7 +545,7 @@ impl fmt::Display for Module {
                         }
                         writeln!(f, ";")?
                     }
-                    Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.index)?,
+                    Item::Store { dst, value } => writeln!(f, "    {}[{}] = {value};", dst.buf.text, dst.at_text(&|n| n.to_string()))?,
                     Item::Symbol { name, ty, table, pad, default } => {
                         let mut tail = if *table && *pad > 0 {
                             format!(" table pad {pad}")

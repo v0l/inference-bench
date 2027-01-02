@@ -2,7 +2,6 @@ mod cpu;
 
 use crate::expr::Expr;
 use crate::stmt::{Bop, Ex};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tensor {
@@ -57,12 +56,14 @@ pub struct Reduce {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nest {
-    pub text: String,
+    pub name: String,
     pub axes: Vec<Axis>,
     pub out: Read,
     pub reads: Vec<Read>,
     pub reduces: Vec<Reduce>,
     pub dims: Vec<(String, usize)>,
+    pub ints: Vec<String>,
+    pub floats: Vec<String>,
     pub value: Expr,
 }
 
@@ -83,177 +84,89 @@ pub fn dim_name(i: usize) -> String {
     format!("dim{i}")
 }
 
-fn closing(text: &str, open: usize) -> Result<usize, String> {
-    let mut depth = 0i32;
-    for (i, c) in text[open..].char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return Ok(open + i);
-        }
-    }
-    Err(format!("an unclosed bracket in {text:?}"))
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessDesc {
+    pub buf: String,
+    pub at: Vec<String>,
+    #[serde(default)]
+    pub under: Vec<(String, String)>,
 }
 
-fn split(text: &str, by: char) -> Vec<&str> {
-    let (mut depth, mut from, mut out) = (0i32, 0, Vec::new());
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            c if c == by && depth == 0 => {
-                out.push(text[from..i].trim());
-                from = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(text[from..].trim());
-    out
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoldDesc {
+    pub op: String,
+    pub axes: Vec<(String, String)>,
+    pub value: String,
 }
 
-#[derive(Default)]
-struct Parser {
-    reads: Vec<Read>,
-    reduces: Vec<Reduce>,
-    dims: Vec<(String, usize)>,
-    folding: bool,
-    under: Vec<Axis>,
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NestDesc {
+    pub axes: Vec<(String, String)>,
+    pub out: AccessDesc,
+    pub value: String,
+    #[serde(default)]
+    pub ints: Vec<String>,
+    #[serde(default)]
+    pub floats: Vec<String>,
+    #[serde(default)]
+    pub dims: Vec<(String, usize)>,
+    #[serde(default)]
+    pub read: Vec<AccessDesc>,
+    #[serde(default)]
+    pub fold: Vec<FoldDesc>,
 }
 
-fn named<T: PartialEq>(list: &mut Vec<T>, item: T) -> usize {
-    list.iter().position(|x| *x == item).unwrap_or_else(|| {
-        list.push(item);
-        list.len() - 1
-    })
+fn axes(list: &[(String, String)]) -> Result<Vec<Axis>, String> {
+    list.iter().map(|(name, extent)| Ok(Axis { name: name.clone(), extent: Ex::parse(extent)? })).collect()
 }
 
-impl Parser {
-    fn axes(&mut self, text: &str) -> Result<Vec<Axis>, String> {
-        split(text, ',')
-            .into_iter()
-            .map(|a| {
-                let (name, extent) = a.split_once('<').ok_or_else(|| format!("axis {a:?} is not name < extent"))?;
-                Ok(Axis { name: name.trim().to_string(), extent: self.index(extent)? })
-            })
-            .collect()
-    }
-
-    fn index(&mut self, text: &str) -> Result<Ex, String> {
-        let text = self.scan(text, false)?;
-        Ex::parse(&text)
-    }
-
-    fn read(&mut self, buf: &str, inside: &str) -> Result<Read, String> {
-        Ok(Read { buf: buf.to_string(), at: split(inside, ',').into_iter().map(|i| self.index(i)).collect::<Result<_, _>>()?, under: self.under.clone() })
-    }
-
-    fn scan(&mut self, text: &str, value: bool) -> Result<String, String> {
-        let b = text.as_bytes();
-        let (mut i, mut out) = (0, String::new());
-        while i < b.len() {
-            let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'.';
-            if !word(b[i]) {
-                out.push(text[i..].chars().next().unwrap_or(' '));
-                i += text[i..].chars().next().map_or(1, char::len_utf8);
-                continue;
-            }
-            let end = (i..b.len()).find(|j| !word(b[*j])).unwrap_or(b.len());
-            let name = &text[i..end];
-            let next = b.get(end).copied();
-            if b[i].is_ascii_digit() || !matches!(next, Some(b'[' | b'(')) {
-                out.push_str(name);
-                i = end;
-                continue;
-            }
-            let close = closing(text, end)?;
-            let inside = &text[end + 1..close];
-            i = close + 1;
-            match (next, name) {
-                (Some(b'['), _) if value => {
-                    let read = self.read(name, inside)?;
-                    out.push_str(&read_name(named(&mut self.reads, read)));
-                }
-                (Some(b'['), _) => out.push_str(&format!("{name}[{}]", self.scan(inside, false)?)),
-                (_, "dim") => {
-                    let (buf, d) = inside.split_once(',').ok_or_else(|| format!("dim({inside}) is not dim(buffer, axis)"))?;
-                    let d = d.trim().parse().map_err(|_| format!("dim({inside}) names no axis number"))?;
-                    out.push_str(&dim_name(named(&mut self.dims, (buf.trim().to_string(), d))));
-                }
-                (_, "sum" | "max") if value && split(inside, ':').len() == 2 => {
-                    let parts = split(inside, ':');
-                    let axes = self.axes(parts[0])?;
-                    if std::mem::replace(&mut self.folding, true) {
-                        return Err(format!("a reduction inside a reduction in {text:?}"));
-                    }
-                    self.under = axes.clone();
-                    let inner = self.scan(parts[1], true)?;
-                    self.under.clear();
-                    self.folding = false;
-                    let made = Reduce { fold: if name == "sum" { Fold::Sum } else { Fold::Max }, axes, value: Expr::parse(&inner)? };
-                    out.push_str(&reduce_name(named(&mut self.reduces, made)));
-                }
-                _ => out.push_str(&format!("{name}({})", self.scan(inside, value)?)),
-            }
-        }
-        Ok(out)
+impl AccessDesc {
+    fn build(&self) -> Result<Read, String> {
+        Ok(Read { buf: self.buf.clone(), at: self.at.iter().map(|i| Ex::parse(i)).collect::<Result<_, _>>()?, under: axes(&self.under)? })
     }
 }
 
-pub fn expand(text: &str, functions: &BTreeMap<String, String>) -> Result<String, String> {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-    let mut text = text.to_string();
-    for _ in 0..64 {
-        let hit = functions.iter().find_map(|(name, body)| {
-            let open = format!("{name}(");
-            text.match_indices(&open).find(|(i, _)| !text[..*i].ends_with(word)).map(|(i, _)| (i, i + name.len(), body))
-        });
-        let Some((from, open, body)) = hit else { return Ok(text) };
-        let close = closing(&text, open)?;
-        let arg = format!("({})", &text[open + 1..close]);
-        let mut made = String::from("(");
-        let mut last = ' ';
-        for (i, c) in body.char_indices() {
-            if c == 'x' && !word(last) && !body[i + 1..].starts_with(word) {
-                made.push_str(&arg);
-            } else {
-                made.push(c);
-            }
-            last = c;
-        }
-        made.push(')');
-        text.replace_range(from..=close, &made);
+impl NestDesc {
+    pub fn build(&self, name: &str) -> Result<Nest, String> {
+        let fold = |f: &FoldDesc| {
+            let fold = match f.op.as_str() {
+                "sum" => Fold::Sum,
+                "max" => Fold::Max,
+                op => return Err(format!("{name}: a nest folds with sum or max, not {op:?}")),
+            };
+            Ok(Reduce { fold, axes: axes(&f.axes)?, value: Expr::parse(&f.value)? })
+        };
+        Ok(Nest {
+            name: name.to_string(),
+            axes: axes(&self.axes)?,
+            out: self.out.build()?,
+            reads: self.read.iter().map(AccessDesc::build).collect::<Result<_, _>>()?,
+            reduces: self.fold.iter().map(fold).collect::<Result<_, _>>()?,
+            dims: self.dims.clone(),
+            ints: self.ints.clone(),
+            floats: self.floats.clone(),
+            value: Expr::parse(&self.value)?,
+        })
     }
-    Err(format!("the functions in {text:?} never end"))
 }
 
 impl Nest {
-    pub fn parse(text: &str) -> Result<Nest, String> {
-        let bad = |e: String| format!("{text:?}: {e}");
-        let body = text.trim().strip_prefix("for ").ok_or_else(|| bad("a nest starts with for".into()))?;
-        let (axes, rest) = body.split_once(':').ok_or_else(|| bad("no : after the axes".into()))?;
-        let (out, value) = rest.split_once(" = ").ok_or_else(|| bad("no = after the output".into()))?;
-        let mut p = Parser::default();
-        let axes = p.axes(axes).map_err(bad)?;
-        let out = out.trim();
-        let (buf, inside) = out.strip_suffix(']').and_then(|o| o.split_once('[')).ok_or_else(|| bad("the output is not name[index]".into()))?;
-        let out = p.read(buf, inside).map_err(bad)?;
-        let value = p.scan(value, true).and_then(|v| Expr::parse(&v)).map_err(bad)?;
-        let nest = Nest { text: text.to_string(), axes, out, reads: p.reads, reduces: p.reduces, dims: p.dims, value };
-        nest.check_names().map_err(bad)?;
-        Ok(nest)
-    }
-
-    fn check_names(&self) -> Result<(), String> {
-        let twice = |axes: &[Axis]| axes.iter().enumerate().find(|(i, a)| axes[..*i].iter().any(|b| b.name == a.name)).map(|(_, a)| a.name.clone());
-        let whole = |r: &Reduce| [self.axes.as_slice(), r.axes.as_slice()].concat();
-        match twice(&self.axes).or_else(|| self.reduces.iter().find_map(|r| twice(&whole(r)))) {
-            Some(name) => Err(format!("axis {name} is used twice")),
+    pub fn check(&self, params: &[crate::Param]) -> Result<(), String> {
+        let has = |buf: &str, access: crate::Access| params.iter().any(|p| p.name == buf && p.access == access && p.ty == crate::Scalar::F32);
+        if !has(&self.out.buf, crate::Access::Write) || params.iter().filter(|p| p.access == crate::Access::Write).count() != 1 {
+            return Err(format!("{}: a nest writes exactly one f32 param", self.name));
+        }
+        match self.buffers().iter().find(|b| !has(b, crate::Access::Read)) {
+            Some(b) => Err(format!("{}: {b} is not an f32 read param", self.name)),
             None => Ok(()),
         }
+    }
+
+    pub fn describe(&self) -> String {
+        format!("nest {:?} {:?} {:?} {:?} {:?} {:?} {:?} {}", self.axes, self.out, self.reads, self.reduces, self.dims, self.ints, self.floats, self.value)
     }
 
     pub fn buffers(&self) -> Vec<String> {
@@ -276,38 +189,20 @@ impl Nest {
         extents.chain(self.out.at.iter()).chain(self.reads.iter().flat_map(|r| &r.at))
     }
 
-    pub fn symbols(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        self.value.names(&mut names);
-        self.reduces.iter().for_each(|r| r.value.names(&mut names));
-        self.indices().for_each(|e| ex_names(e, &mut names));
-        let own = |n: &str| {
-            self.axes.iter().chain(self.reduces.iter().flat_map(|r| &r.axes)).any(|a| a.name == n)
-                || (0..self.reads.len()).any(|i| read_name(i) == n)
-                || (0..self.reduces.len()).any(|i| reduce_name(i) == n)
-        };
-        names.retain(|n| !own(n));
-        names.sort();
-        names.dedup();
-        names
-    }
-
-    pub fn integer_symbols(&self) -> Vec<String> {
-        let mut names: Vec<String> = (0..self.dims.len()).map(dim_name).collect();
-        self.indices().for_each(|e| ex_names(e, &mut names));
-        names
+    pub fn symbols(&self) -> impl Iterator<Item = &String> {
+        self.ints.iter().chain(&self.floats)
     }
 
     pub fn bind<'a>(&'a self, scope: &'a dyn Scope) -> Result<Bound<'a>, String> {
-        Bound::new(self, scope).map_err(|e| format!("{:?}: {e}", self.text))
+        Bound::new(self, scope).map_err(|e| format!("{}: {e}", self.name))
     }
 
     pub fn eval(&self, scope: &dyn Scope) -> Result<Tensor, String> {
-        self.bind(scope)?.reference().map_err(|e| format!("{:?}: {e}", self.text))
+        self.bind(scope)?.reference().map_err(|e| format!("{}: {e}", self.name))
     }
 
     pub fn run(&self, scope: &dyn Scope) -> Result<Tensor, String> {
-        self.bind(scope)?.run().map_err(|e| format!("{:?}: {e}", self.text))
+        self.bind(scope)?.run().map_err(|e| format!("{}: {e}", self.name))
     }
 }
 
@@ -324,19 +219,6 @@ fn gathers(e: &Ex, add: &mut dyn FnMut(&str)) {
         }
         Ex::Call(_, args) => args.iter().for_each(|a| gathers(a, add)),
         _ => {}
-    }
-}
-
-fn ex_names(e: &Ex, out: &mut Vec<String>) {
-    match e {
-        Ex::Name(n) => out.push(n.clone()),
-        Ex::Neg(a) | Ex::Index(_, a) => ex_names(a, out),
-        Ex::Bin(_, a, b) => {
-            ex_names(a, out);
-            ex_names(b, out);
-        }
-        Ex::Call(_, args) => args.iter().for_each(|a| ex_names(a, out)),
-        Ex::Int(_) | Ex::Float(_) => {}
     }
 }
 

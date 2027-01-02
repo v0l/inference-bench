@@ -561,6 +561,7 @@ impl Lower<'_> {
                     None => self.group(&mut out)?,
                 },
             },
+            Shape::Nest => return Err(Diagnostic::new(self.k.span, "a nest kernel lowers through its named axes")),
             Shape::Row | Shape::Element | Shape::Scan | Shape::Head => {
                 if let Some(done) = self.segment_norm(&mut out) {
                     done?;

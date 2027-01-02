@@ -37,7 +37,6 @@ pub use ggml::emit_ggml;
 pub use linear::emit_linear;
 pub use mel::emit_mel;
 pub use moe::emit_moe;
-pub use nest::{NestSource, THREADS as NEST_THREADS, emit_nest};
 pub use ops::{emit_ops, emit_silu_sweep};
 pub use trellis::{INNER_KERNEL as TRELLIS_INNER_KERNEL, emit_trellis_linear};
 pub use vision::{emit_vision, emit_vision_step};
@@ -183,6 +182,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::Recurrence(c) => c.emit_cuda(k)?,
         Body::Seq(c) => c.emit_cuda(k)?,
         Body::Head(h) => h.emit_cuda(k.name, &k.params)?,
+        Body::Nest(n) => n.emit_cuda(k)?,
         Body::RmsNorm { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } | Body::GatedActivation { .. } => {
             return Err(format!("{}: this body lowers to a compose kernel", k.name));
         }

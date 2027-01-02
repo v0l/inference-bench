@@ -66,6 +66,7 @@ fn body_name(b: &Body) -> &'static str {
         Body::Recurrence(_) => "recurrence",
         Body::Seq(_) => "seq",
         Body::Head(_) => "head",
+        Body::Nest(_) => "nest",
     }
 }
 
