@@ -1,5 +1,4 @@
-use anyhow::{Context, Result, ensure};
-use specrt::speech::decode::Options;
+use anyhow::{Result, ensure};
 use specrt::speech::transcribe::{Engine, HostTranscriber, log_mel_clip};
 use std::path::PathBuf;
 
@@ -11,7 +10,7 @@ fn main() -> Result<()> {
     let pool = specrt::hostcpu::pool_with(threads)?;
     let t = pool.install(|| HostTranscriber::open(&dir, false).unwrap_or_else(|e| panic!("open: {e:#}")));
     let (pcm, _rate) = specrt::duplex::wav::read_wav(&std::fs::read(wav)?)?;
-    let o = Options { language: Some("en".to_string()), task: Some("transcribe".to_string()), ..Options::greedy() };
+
     let mut total: std::collections::BTreeMap<&'static str, f64> = std::collections::BTreeMap::new();
     for _ in 0..3 {
         let mut mark = |name: &'static str, t0: std::time::Instant| {
