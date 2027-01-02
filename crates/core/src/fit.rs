@@ -306,6 +306,7 @@ pub fn describe(m: &crate::library::LocalModel) -> Result<Described, String> {
             let (mtp, ctx) = cfg.as_deref().map(config_extras).unwrap_or((0, None));
             Ok(finish(m, spec, "spec TOML", mtp, ctx.or(m.context_length.map(|c| c as usize)), true))
         }
+        Format::Tzf => Err("transducer packs run on the CPU and have no GPU fit to describe".into()),
         Format::Safetensors => {
             let path = m.path.join("config.json");
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

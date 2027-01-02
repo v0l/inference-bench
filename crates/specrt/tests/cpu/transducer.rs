@@ -84,6 +84,60 @@ fn a_zipformer_config_is_a_speech_model_without_a_model_type() {
 }
 
 #[test]
+fn a_tzf_pack_round_trips_header_text_pieces_and_quantized_weights() {
+    fn u16v(bytes: &mut Vec<u8>, v: u16) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32v(bytes: &mut Vec<u8>, v: u32) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn strv(bytes: &mut Vec<u8>, s: &str) {
+        u16v(bytes, s.len() as u16);
+        bytes.extend_from_slice(s.as_bytes());
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TZF3");
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "shared");
+    bytes.extend_from_slice(&32i32.to_le_bytes());
+    strv(&mut bytes, "vocab");
+    bytes.extend_from_slice(&4i32.to_le_bytes());
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "lang.0");
+    strv(&mut bytes, "en");
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "bias");
+    bytes.push(0);
+    bytes.push(1);
+    u32v(&mut bytes, 2);
+    bytes.extend_from_slice(&[0u8; 1]);
+    bytes.extend_from_slice(&[0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    strv(&mut bytes, "weight");
+    bytes.push(1);
+    bytes.push(2);
+    u32v(&mut bytes, 2);
+    u32v(&mut bytes, 4);
+    bytes.push(4);
+    u32v(&mut bytes, 4);
+    bytes.push(1);
+    bytes.extend_from_slice(&[0x21, 0x43, 0x65, 0x87]);
+    bytes.extend_from_slice(&0x3c00u16.to_le_bytes());
+    bytes.extend_from_slice(&0x4000u16.to_le_bytes());
+    u32v(&mut bytes, 4);
+    strv(&mut bytes, "<blk>");
+    strv(&mut bytes, "<unk>");
+    strv(&mut bytes, "▁");
+    strv(&mut bytes, "hello");
+    let pack = specrt::speech::transducer::pack::parse(&bytes).unwrap();
+    assert_eq!(pack.config["runtime_config"]["vocab"], 4);
+    assert_eq!(pack.pieces, ["<blk>", "<unk>", "▁", "hello"]);
+    assert_eq!(pack.tensors[0].1, [2]);
+    assert_eq!(pack.tensors[0].2, [0.5, -0.25]);
+    assert_eq!(pack.tensors[1].1, [2, 4]);
+    assert_eq!(pack.tensors[1].2, [-7.0, -6.0, -5.0, -4.0, -6.0, -4.0, -2.0, 0.0]);
+}
+
+#[test]
 fn a_config_the_transducer_cannot_run_says_which_part() {
     let refused = |edit: &dyn Fn(&mut Value)| {
         let mut c = config("zipformer-en-ru-uk");
@@ -135,7 +189,13 @@ fn a_language_never_writes_the_letters_another_one_owns() {
 
 #[test]
 fn a_checkpoint_without_its_speech_detector_says_what_is_missing() {
-    let e = Recognizer::open(&TINY).err().unwrap();
+    let dir = std::env::temp_dir().join(format!("specrt-tiny-zipformer-missing-vad-{}", std::process::id())).join("a").join("b").join("c").join("d").join("nested");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["model.safetensors", "config.json", "tokens.json"] {
+        std::fs::copy(TINY.join(f), dir.join(f)).unwrap();
+    }
+    let e = Recognizer::open(&dir).err().expect("a checkpoint without a detector must refuse");
     assert!(format!("{e:#}").contains("silero_vad.onnx"), "{e:#}");
 }
 
@@ -167,6 +227,118 @@ fn same_words(name: &str, got: &[Word], want: &[Word]) {
     assert_eq!(text(got), text(want), "{name}");
     for (g, w) in got.iter().zip(want) {
         assert!((g.start - w.start).abs() < 0.006 && (g.end - w.end).abs() < 0.006, "{name}: {g:?}, tinyasr has {w:?}");
+    }
+}
+
+#[test]
+fn a_config_read_of_a_pack_stops_before_the_tensor_payload() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TZF3");
+    fn u16v(bytes: &mut Vec<u8>, v: u16) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32v(bytes: &mut Vec<u8>, v: u32) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn strv(bytes: &mut Vec<u8>, s: &str) {
+        u16v(bytes, s.len() as u16);
+        bytes.extend_from_slice(s.as_bytes());
+    }
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "shared");
+    bytes.extend_from_slice(&32i32.to_le_bytes());
+    strv(&mut bytes, "vocab");
+    bytes.extend_from_slice(&4i32.to_le_bytes());
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "lang.0");
+    strv(&mut bytes, "en");
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "bias");
+    bytes.push(0);
+    bytes.push(1);
+    u32v(&mut bytes, 2);
+    bytes.extend_from_slice(&[0u8; 3]);
+    bytes.extend_from_slice(&[0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    bytes.truncate(bytes.len());
+    let dir = std::env::temp_dir().join(format!("specrt-pack-header-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack = dir.join("en.tzf");
+    std::fs::write(&pack, &bytes).unwrap();
+    let config = specrt::speech::transducer::pack::config_of(&pack).unwrap();
+    assert_eq!(config["runtime_config"]["vocab"], 4);
+    assert_eq!(config["text_config"]["lang.0"], "en");
+    assert_eq!(config["format"], "TZF3");
+}
+
+#[test]
+fn a_second_materialize_of_a_current_cache_does_not_decode_the_pack() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"TZF3");
+    fn u16v(bytes: &mut Vec<u8>, v: u16) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32v(bytes: &mut Vec<u8>, v: u32) {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    fn strv(bytes: &mut Vec<u8>, s: &str) {
+        u16v(bytes, s.len() as u16);
+        bytes.extend_from_slice(s.as_bytes());
+    }
+    u32v(&mut bytes, 2);
+    strv(&mut bytes, "shared");
+    bytes.extend_from_slice(&32i32.to_le_bytes());
+    strv(&mut bytes, "vocab");
+    bytes.extend_from_slice(&4i32.to_le_bytes());
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "lang.0");
+    strv(&mut bytes, "en");
+    u32v(&mut bytes, 1);
+    strv(&mut bytes, "bias");
+    bytes.push(0);
+    bytes.push(1);
+    u32v(&mut bytes, 2);
+    bytes.extend_from_slice(&[0u8; 1]);
+    bytes.extend_from_slice(&[0.5f32, -0.25].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    u32v(&mut bytes, 4);
+    strv(&mut bytes, "<blk>");
+    strv(&mut bytes, "<unk>");
+    strv(&mut bytes, "▁");
+    strv(&mut bytes, "hello");
+    let dir = std::env::temp_dir().join(format!("specrt-pack-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack = dir.join("en.tzf");
+    std::fs::write(&pack, &bytes).unwrap();
+    let first = specrt::speech::transducer::pack::materialize(&pack).unwrap();
+    assert!(first.join("model.safetensors").is_file());
+    assert!(first.starts_with(specrt::jit::default_cache_dir()));
+    let before = std::fs::metadata(first.join("model.safetensors")).unwrap().modified().unwrap();
+    let second = specrt::speech::transducer::pack::materialize(&pack).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(before, std::fs::metadata(second.join("model.safetensors")).unwrap().modified().unwrap());
+    assert!(second.join("model.safetensors").is_file());
+}
+
+#[test]
+#[ignore = "needs TINYASR_PACK (models/en-ru-uk.tzf.gz of TelegramMessenger/TinyASR, with silero_vad.onnx.gz beside it)"]
+fn a_downloaded_tzf_pack_loads_and_serves_the_clip() {
+    let pack = PathBuf::from(std::env::var("TINYASR_PACK").expect("TINYASR_PACK: models/en-ru-uk.tzf.gz"));
+    let parsed = specrt::speech::transducer::pack::load(&pack).unwrap();
+    assert_eq!(parsed.pieces.len(), parsed.config["runtime_config"]["vocab"].as_u64().unwrap() as usize);
+    assert_eq!(parsed.config["text_config"]["lang.0"], "en");
+    let dir = specrt::speech::transducer::pack::materialize(&pack).unwrap();
+    assert!(dir.join("model.safetensors").is_file());
+    let m = Transducer::open(&pack).unwrap();
+    assert_eq!(m.plan.languages.len(), 3);
+    let features = m.features(&speech()).unwrap();
+    assert!(!features.v.is_empty());
+    let recognizer = Recognizer::open(&pack).unwrap();
+    let words: Vec<Word> = recognizer.transcribe(&speech(), 0).unwrap().into_iter().flat_map(|p| p.words).collect();
+    let want: Vec<Word> = std::fs::read_to_string(fixture("zipformer-en-ru-uk").join("reference.json")).unwrap().lines().flat_map(|l| serde_json::from_str::<Vec<Word>>(l).unwrap()).collect();
+    assert_eq!(words.iter().map(|w| w.text.trim_end_matches('.')).collect::<Vec<_>>(), want.iter().map(|w| w.text.trim_end_matches('.')).collect::<Vec<_>>(), "en-ru-uk pack words");
+    for (g, w) in words.iter().zip(want.iter()) {
+        assert!((g.start - w.start).abs() < 0.2 && (g.end - w.end).abs() < 0.2, "en-ru-uk pack: {g:?}, float32 has {w:?}");
     }
 }
 

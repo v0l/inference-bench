@@ -64,6 +64,7 @@ impl View {
             Format::Gguf => Source::GgufMetadata,
             Format::Basalt => Source::BasaltPack,
             Format::Spec => Source::SpecToml,
+            Format::Tzf => return Err("transducer packs have no GPU fit to describe".into()),
             Format::Safetensors => Source::HfConfig,
         };
         Ok(View { name: m.name.clone(), spec: d.spec, anatomy: d.anatomy, source, structure: d.structure, unread: d.unread })

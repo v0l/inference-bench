@@ -412,7 +412,11 @@ pub fn snapshot_path(hub_dir: &Path, repo: &str, file: &str) -> PathBuf {
 }
 
 pub fn is_weight_file(path: &str) -> bool {
-    path.ends_with(".gguf") || path.ends_with(".safetensors")
+    path.ends_with(".gguf") || path.ends_with(".safetensors") || path.ends_with(".tzf") || path.ends_with(".tzf.gz")
+}
+
+pub fn is_tzf_pack(path: &str) -> bool {
+    path.ends_with(".tzf") || path.ends_with(".tzf.gz")
 }
 
 pub fn companion_files(files: &[RepoFile]) -> Vec<&RepoFile> {
@@ -429,7 +433,7 @@ pub fn companion_files(files: &[RepoFile]) -> Vec<&RepoFile> {
         "preprocessor_config.json",
         "model.safetensors.index.json",
     ];
-    files.iter().filter(|f| wanted.contains(&f.path.as_str())).collect()
+    files.iter().filter(|f| wanted.contains(&f.path.as_str()) || f.path.ends_with("silero_vad.onnx.gz") || f.path.ends_with("silero_vad.onnx")).collect()
 }
 
 #[cfg(test)]

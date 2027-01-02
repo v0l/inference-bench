@@ -14,6 +14,7 @@ pub enum Format {
     Gguf,
     Basalt,
     Spec,
+    Tzf,
 }
 
 impl Format {
@@ -23,6 +24,7 @@ impl Format {
             Self::Gguf => "gguf",
             Self::Basalt => specrt::basalt::EXTENSION,
             Self::Spec => "spec",
+            Self::Tzf => "tzf",
         }
     }
 }
@@ -176,6 +178,7 @@ impl LocalModel {
             ("specrt", Format::Spec) => self.path.display().to_string(),
             ("specrt" | "llama.cpp", Format::Gguf) | (_, Format::Basalt) => self.path.display().to_string(),
             ("specrt", _) if self.repo.is_empty() && specrt::media::is_pipeline(&self.path) => self.path.display().to_string(),
+            ("specrt", Format::Tzf) => self.path.display().to_string(),
             ("specrt", Format::Safetensors) if self.repo.is_empty() && (is_duplex(self) || is_transcription(self) || is_speaker(self)) => self.path.display().to_string(),
             ("specrt" | "vllm", _) if !self.repo.is_empty() => self.repo.clone(),
             _ => self.name.clone(),
@@ -265,7 +268,11 @@ pub fn specrt_support(config: &Value) -> Support {
 }
 
 pub fn is_transcription(model: &LocalModel) -> bool {
-    model.format == Format::Safetensors && std::fs::read_to_string(model.path.join("config.json")).is_ok_and(|t| specrt::speech::service::is_speech_config(&t))
+    match model.format {
+        Format::Tzf => specrt::speech::transducer::pack::is_pack(&model.path),
+        Format::Safetensors => std::fs::read_to_string(model.path.join("config.json")).is_ok_and(|t| specrt::speech::service::is_speech_config(&t)),
+        _ => false,
+    }
 }
 
 pub fn is_speaker(model: &LocalModel) -> bool {
@@ -775,6 +782,40 @@ fn safetensors_model(dir: &Path, repo: &str, root: &Path) -> Option<LocalModel> 
     })
 }
 
+fn tzf_models(dir: &Path, repo: &str, root: &Path, found: &mut Vec<LocalModel>) {
+    let mut packs = Vec::new();
+    collect(dir, 4, &mut |p| specrt::speech::transducer::pack::is_pack(p), &mut packs);
+    packs.sort();
+    for pack in packs {
+        let Some(config) = specrt::speech::transducer::pack::config_of(&pack).ok() else { continue };
+        let stem = pack.file_stem().and_then(|s| s.to_str()).unwrap_or("pack").trim_end_matches(".tzf");
+        let size = std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0);
+        found.push(LocalModel {
+            name: if repo.is_empty() { stem.to_string() } else { format!("{repo} {stem}") },
+            repo: repo.to_string(),
+            path: pack.clone(),
+            root: root.to_path_buf(),
+            format: Format::Tzf,
+            size_bytes: size,
+            support: vec![
+                specrt_support(&config),
+                Support::no("specrt (wgpu)", "transducer packs run on the CPU"),
+                Support::no("llama.cpp", "needs a safetensors conversion"),
+                Support::no("vllm", "not a text generation model"),
+            ],
+            architecture: "zipformer".into(),
+            quant: "INT4".into(),
+            context_length: None,
+            files: vec![pack],
+            origin: None,
+            spec_source: None,
+            vision: false,
+            lineage: None,
+            kind: specrt::media::ModelKind::Transcription,
+        });
+    }
+}
+
 fn newest_snapshot(snapshots: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(snapshots) else { return Vec::new() };
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> =
@@ -799,6 +840,7 @@ pub fn scan_hub(hub: &Path) -> Vec<LocalModel> {
             }
             gguf_models(&snap, &repo, &dir, &mut found);
             basalt_models(&snap, &repo, &dir, &mut found);
+            tzf_models(&snap, &repo, &dir, &mut found);
             if found.len() > before {
                 break;
             }
@@ -811,6 +853,11 @@ pub fn local_model_at(path: &Path) -> Option<LocalModel> {
     let parent = path.parent().unwrap_or(path);
     if path.extension().is_some_and(|e| e == "toml" || e == "kir") {
         return scan_specs(parent, &hub_dir()).into_iter().find(|m| m.path == path);
+    }
+    if specrt::speech::transducer::pack::is_pack(path) {
+        let mut found = Vec::new();
+        tzf_models(parent, "", parent, &mut found);
+        return found.into_iter().find(|m| m.path == path);
     }
     if path.is_dir() {
         if let Some(m) = safetensors_model(path, "", parent) {
@@ -825,6 +872,7 @@ pub fn scan_folder(folder: &Path) -> Vec<LocalModel> {
     let mut found = Vec::new();
     gguf_models(folder, "", folder, &mut found);
     basalt_models(folder, "", folder, &mut found);
+    tzf_models(folder, "", folder, &mut found);
     let mut configs = Vec::new();
     collect(folder, 3, &mut |p| p.file_name().is_some_and(|n| n == "config.json" || n == "model_index.json"), &mut configs);
     let pipelines: Vec<PathBuf> = configs.iter().filter(|c| c.file_name().is_some_and(|n| n == "model_index.json")).filter_map(|c| c.parent().map(Path::to_path_buf)).collect();
@@ -909,6 +957,7 @@ fn describe_source(model: &LocalModel, layers: &[SpecDir], overrides: &[(String,
             (Some(config["model_type"].as_str()?.to_string()), None)
         }
         Format::Gguf | Format::Basalt => (None, Some(model.architecture.clone())),
+        Format::Tzf => return Some("zipformer transducer pack".into()),
         Format::Spec => return None,
     };
     let key = model_type.clone().or(gguf_arch.clone()).unwrap_or_default();
@@ -1263,6 +1312,51 @@ mod tests {
         config["architecture"] = serde_json::json!("zapformer");
         let s = specrt_support(&config);
         assert!(!s.supported && s.reason.contains("zapformer") && s.reason.contains("TZF7"), "{}", s.reason);
+    }
+
+    #[test]
+    fn a_tzf_pack_scans_as_a_transcription_model_from_the_pack_header() {
+        let dir = temp("tzf");
+        fn u16v(bytes: &mut Vec<u8>, v: u16) {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        fn u32v(bytes: &mut Vec<u8>, v: u32) {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        fn strv(bytes: &mut Vec<u8>, s: &str) {
+            u16v(bytes, s.len() as u16);
+            bytes.extend_from_slice(s.as_bytes());
+        }
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/tiny-zipformer/config.json")).unwrap()).unwrap();
+        let mut bytes = b"TZF3".to_vec();
+        let rc = config["runtime_config"].as_object().unwrap();
+        u32v(&mut bytes, rc.len() as u32);
+        for (k, v) in rc {
+            strv(&mut bytes, k);
+            bytes.extend_from_slice(&(v.as_i64().unwrap() as i32).to_le_bytes());
+        }
+        let text = config["text_config"].as_object().unwrap();
+        u32v(&mut bytes, text.len() as u32);
+        for (k, v) in text {
+            strv(&mut bytes, k);
+            strv(&mut bytes, v.as_str().unwrap());
+        }
+        u32v(&mut bytes, 0);
+        let pieces: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/tiny-zipformer/tokens.json")).unwrap()).unwrap();
+        u32v(&mut bytes, pieces.len() as u32);
+        for piece in &pieces {
+            strv(&mut bytes, piece);
+        }
+        let pack = dir.join("en-ru-uk.tzf");
+        std::fs::write(&pack, bytes).unwrap();
+        let model = local_model_at(&pack).expect("a pack is a model");
+        assert_eq!(model.format, Format::Tzf);
+        assert_eq!(model.kind, specrt::media::ModelKind::Transcription);
+        assert!(is_transcription(&model));
+        assert!(model.support_for("specrt").unwrap().supported);
+        assert_eq!(model.model_id("specrt"), pack.display().to_string());
+        assert_eq!(scan_folder(&dir).len(), 1);
     }
 
     #[test]

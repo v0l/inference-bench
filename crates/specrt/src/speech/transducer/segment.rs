@@ -158,10 +158,10 @@ pub struct Recognizer {
 }
 
 impl Recognizer {
-    pub fn open(dir: &Path) -> Result<Recognizer> {
-        let model = Transducer::open(dir)?;
-        let detector = vad::find(dir, &model.plan.spec.vad.file)?;
-        tracing::info!(model = %dir.display(), detector = %detector.display(), languages = model.plan.languages.len(), "speech transducer loaded");
+    pub fn open(source: &Path) -> Result<Recognizer> {
+        let model = Transducer::open(source)?;
+        let detector = if super::pack::is_pack(source) { vad::find(source.parent().unwrap_or(source), &model.plan.spec.vad.file) } else { vad::find(source, &model.plan.spec.vad.file) }?;
+        tracing::info!(model = %source.display(), detector = %detector.display(), languages = model.plan.languages.len(), "speech transducer loaded");
         Ok(Recognizer { vad: Vad::open(&detector, &model)?, model })
     }
 
