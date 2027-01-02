@@ -38,12 +38,24 @@ fn host_speech_threads_are_the_cpus_nothing_else_is_running_on() {
 }
 
 #[test]
+fn host_speech_pool_respects_the_process_cpu_limit() {
+    let limit = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if limit >= num_cpus::get_physical().max(1) {
+        return;
+    }
+    let pool = specrt::hostcpu::pool().unwrap();
+    let threads = pool.install(rayon::current_num_threads);
+    assert!(threads <= limit, "pool started {threads} threads but this process may use only {limit}");
+}
+
+#[test]
 fn host_speech_pool_uses_every_cpu() {
     let pool = specrt::hostcpu::pool_with(8).unwrap();
     let seen: std::sync::Mutex<std::collections::BTreeSet<usize>> = std::sync::Mutex::new(Default::default());
     pool.install(|| {
         use rayon::prelude::*;
         (0..64).into_par_iter().for_each(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
             if let Some(i) = rayon::current_thread_index() {
                 seen.lock().unwrap().insert(i);
             }
