@@ -58,6 +58,15 @@ fn kir_compile_errors_name_the_file_line_and_column() {
 }
 
 #[test]
+fn kir_compile_reads_a_file_that_opens_with_a_function() {
+    let path = std::env::temp_dir().join(format!("kir-build-fn-{}.kir", std::process::id()));
+    std::fs::write(&path, "fn twice(x) {\n    x * 2.0\n}\n\nkernel doubled(x: f32[n] in, y: f32[n] out)\n    needs cpu\n{\n    y[i] = twice(x[i])\n}\n").unwrap();
+    let error = kir_build::source(&path.display().to_string(), "sm_120", &[]).map(|b| b.text).unwrap_or_else(|e| e.to_string());
+    assert!(!error.contains("kernel description"), "{error}");
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
 fn kir_ab_arguments_and_random_inputs() {
     assert_eq!(kir_ab::parse_arg("in:bf16:8").unwrap(), Arg::Buffer { ty: Type::Bf16, len: 8, random: Some(256), compare: false });
     assert_eq!(kir_ab::parse_arg("inout:i32:4:16").unwrap(), Arg::Buffer { ty: Type::I32, len: 4, random: Some(16), compare: true });

@@ -44,7 +44,8 @@ pub fn kernels(path: &str, target_name: &str, sets: &[String]) -> Result<Lowered
     let t = target(target_name)?;
     let s = shape(sets)?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}:1:1: {e}"))?;
-    if kir::module::is_module(&text) {
+    let header = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"));
+    if header.is_some_and(|l| l.split_whitespace().next() == Some(kir::desc::KIND)) {
         return described(path, &text, &t, &s);
     }
     let linked = link::file(path.as_ref())?;

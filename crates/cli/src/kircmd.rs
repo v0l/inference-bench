@@ -42,7 +42,11 @@ pub struct AbArgs {
     target: Option<String>,
     #[arg(long = "set", help = "As for compile")]
     sets: Vec<String>,
-    #[arg(long = "arg", required = true, help = "One per kernel parameter, in order: in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD] or val:TYPE:NUMBER. Integer inputs are random below MOD (256)")]
+    #[arg(
+        long = "arg",
+        required = true,
+        help = "One per kernel parameter, in order: in:TYPE:LEN[:MOD], out:TYPE:LEN, inout:TYPE:LEN[:MOD] or val:TYPE:NUMBER. Integer inputs are random below MOD (256)"
+    )]
     args: Vec<String>,
     #[arg(long, value_delimiter = ',', default_value = "1", help = "Blocks, X[,Y[,Z]]")]
     grid: Vec<u32>,

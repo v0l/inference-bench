@@ -69,7 +69,7 @@ libloading = "0.8"
 
 [dev-dependencies]
 inference-bench-kir = { path = "../kir", features = ["test-text"] }
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [build-dependencies]

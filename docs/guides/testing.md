@@ -93,6 +93,8 @@ By hand, on the CPU:
 ```bash
 inference-bench kirlang check crates/kirlang/tests/kernels/swiglu.kir
 inference-bench kirlang emit --target wgsl --set inter=3072 --set mlp_act=silu crates/kirlang/tests/kernels/swiglu.kir
+inference-bench kir compile crates/kir/kernels/swiglu.kir --set inter=3072 --set mlp_act=silu
+inference-bench kir ab old.kir new.kir --arg in:f32:24576 --arg out:f32:12288 --grid 12,4
 ```
 
 ## Tier 2 and 3: GPU tests
@@ -157,6 +159,8 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 |---|---|---|---|---|---|
 | `chat.rs` | chat templates | CPU | 0 | none | none, 1 s |
 | `codegen.rs` | generated CUDA source text | CPU | 0 | none | none, about 70 s (`every_dispatched_kernel_is_generated_on_sm_120` and `_on_sm_80`, run in parallel) |
+| `compute_guard.rs` | compute text in Rust, `.cu`, `.wgsl` and `.metal`, and `desc.rs` families with a Rust body, against pinned lists that only shrink | CPU | 0 | none | none, 1 s |
+| `kir_build.rs` | `inference-bench kir compile` (the engine's source and options, errors as FILE:LINE:COL) and the `kir ab` arguments and verdict | CPU | 0 | none | none, 1 s |
 | `discovery.rs` | LAN discovery (mdns) | CPU, 1 ign | 1 | none; the ignored one needs a GPU | 2 GB, 4 s |
 | `spec.rs` | spec TOML parsing, `Spec::from_hf_config` for every fixture config | CPU | 0 | none | none |
 | `plan_check.rs` | kir compiler slice 1 (#1053): `signature::validate_plan` on every fixture and spec plan (tensor core, legacy, TP, MTP, every phase); broken plans fail naming the node (read before write, shape, plane form); `kernels --plan` bytes and launches on tiny-mistral against hand counts | CPU | 0 | none | none, 5 s |
@@ -245,6 +249,7 @@ $PY crates/specrt/scripts/reference.py tiny-mtp crates/specrt/tests/fixtures/tin
 | `flash_speed.rs` | attention timing (`SPECRT_FLASH_*`) | 3, timing | 1 | none | 2 GB |
 | `gdn_speed.rs` | delta-net timing: chunk prep and scan (`SPECRT_GDN_TOKENS`) alone, in order and overlapped on the ready flags, with registers, shared memory and blocks per SM, outputs against a saved baseline (`SPECRT_GDN_BASELINE`) for both orders, and `gdn_verify`, `gdn_commit`, `gdn_step` per state dtype at 1 to 32 sequences against the bandwidth probe, with registers and occupancy (`SPECRT_GDN_SEQS`, `SPECRT_GDN_STATE=f32,bf16,f16`) | 3, timing | 2 | none | 2 GB; print only |
 | `ssm_dtype.rs` | 16-bit delta-net state (`[runtime] ssm_dtype`, #1557): bf16 and f16 track the f32 state through prefill and decode on tiny and tiny-27B, chunked prefill against recurrent decode, snapshots restore the exact bits, MTP matches plain greedy on the same state (f16 exactly, bf16 except at near ties), and a bf16 16k token drift on the tiny 27B fixture | 2 | 5 | none | 2 GB, 50 s |
+| `kir_ab.rs` | `kir ab` on the card: equal cubins give the same bits, a changed activation is reported | 3 | 1 | none | under 1 GB, 1 s |
 | `kir_speed.rs` | kir kernel timing | 3, timing | 1 | none | 1 GB |
 | `vectorise.rs` | the kir `vectorise` pass (#1161): on the CPU the 4 lane block sum moves the sum of squares by at most 8 ulp of the one column per thread order (measured 5); on GPU1 `rmsnorm`, `add_rmsnorm`, `norm_add` (widths 1024, 2560, 5120, 1026) and `swiglu` (3072, 17408) give the same bits on 16 byte aligned rows (vector loads) and rows shifted by one float (the scalar fallback), the residual sum is exact and every output is within 1e-5 of an f64 reference. Run the binary with `--ignored` under `~/.agents/bin/gpu-run 1 --min-free 2000 --` | CPU (1), 2 (1) | 1 | none | under 1 GB, 1 s |
 | `tiny27b.rs` | tiny Qwen3.5 27B-shaped fixture vs transformers: weight-only and act-quant logits KL, greedy identity, MTP drafts, speculative greedy, vision embeddings and mrope logits | CPU (1 spec test), 2 | 6 | none, references are checked in | 1 GB, 100 s |

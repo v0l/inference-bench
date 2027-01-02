@@ -142,7 +142,7 @@ const KERNEL_INCLUDES_OUTSIDE_KIR: &[&str] = &["specrt/tests/fp4_gemv.rs"];
 
 const NVRTC_OUTSIDE_JIT: &[&str] = &[];
 
-fn crate_files(root: &Path) -> Vec<(String, String)> {
+pub fn crate_files(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {

@@ -264,7 +264,8 @@ pub fn run(request: &Request) -> Result<Report> {
             Arg::F32(_) | Arg::I32(_) | Arg::U32(_) => Vec::new(),
         })
         .collect();
-    let mut buffers: Vec<Option<CudaSlice<u8>>> = request.args.iter().zip(&inputs).map(|(a, bytes)| matches!(a, Arg::Buffer { .. }).then(|| stream.clone_htod(bytes)).transpose()).collect::<Result<_, _>>()?;
+    let mut buffers: Vec<Option<CudaSlice<u8>>> =
+        request.args.iter().zip(&inputs).map(|(a, bytes)| matches!(a, Arg::Buffer { .. }).then(|| stream.clone_htod(bytes)).transpose()).collect::<Result<_, _>>()?;
     let config = LaunchConfig { grid_dim: (request.grid[0], request.grid[1], request.grid[2]), block_dim: (block[0], block[1], block[2]), shared_mem_bytes: smem };
     let launch = |f: &CudaFunction, buffers: &[Option<CudaSlice<u8>>]| -> Result<()> {
         let mut builder = stream.launch_builder(f);

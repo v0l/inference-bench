@@ -307,6 +307,21 @@ fn kernels_output(target: &str) -> String {
     stdout(&o)
 }
 
+#[test]
+fn kir_compile_exit_codes_and_output() {
+    let kernel = format!("{}/../kir/kernels/swiglu.kir", env!("CARGO_MANIFEST_DIR"));
+    let run = |extra: &[&str]| bin().args(["kir", "compile", &kernel, "--target", "wgsl", "--set", "inter=3072"]).args(extra).output().unwrap();
+    let ok = run(&["--set", "mlp_act=silu"]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("@compute"));
+    let missing = run(&[]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("swiglu.kir:1:1:"));
+    let refused = run(&["--set", "mlp_act=silu", "--emit", "cubin"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("there is no cubin"));
+}
+
 fn kernels_golden(file: &str, target: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(file);
     let got = kernels_output(target);
