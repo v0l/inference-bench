@@ -21,6 +21,12 @@ fn main() {
     converted.push_str("]\n");
     std::fs::write(out.join("embedded_specs.rs"), table).unwrap();
     std::fs::write(out.join("embedded_toml.rs"), converted).unwrap();
+    let kernels = dir.with_file_name("kernels");
+    println!("cargo:rerun-if-changed={}", kernels.display());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&kernels).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "kir")).collect();
+    files.sort();
+    let rows: String = files.iter().map(|p| format!("    ({:?}, include_str!({:?})),\n", format!("kernels/{}", p.file_name().unwrap().to_str().unwrap()), p.display().to_string())).collect();
+    std::fs::write(out.join("embedded_kernels.rs"), format!("&[\n{rows}]\n")).unwrap();
     let dir = dir.with_file_name("hotlists");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut lists: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "hotlist")).collect();

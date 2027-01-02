@@ -6,13 +6,14 @@ pub struct Parser {
     toks: Vec<(Tok, Span)>,
     at: usize,
     end: Span,
+    nest: bool,
 }
 
 type R<T> = Result<T, Diagnostic>;
 
 impl Parser {
     pub fn new(toks: Vec<(Tok, Span)>, end: Span) -> Parser {
-        Parser { toks, at: 0, end }
+        Parser { toks, at: 0, end, nest: false }
     }
 
     fn span(&self) -> Span {
@@ -23,11 +24,11 @@ impl Parser {
         self.toks.get(self.at).map_or("the end of the file".to_string(), |(t, _)| t.to_string())
     }
 
-    fn expected<T>(&self, what: &str) -> R<T> {
+    pub(crate) fn expected<T>(&self, what: &str) -> R<T> {
         Err(Diagnostic::new(self.span(), format!("expected {what}, found {}", self.found())))
     }
 
-    fn sym(&mut self, s: &str) -> bool {
+    pub(crate) fn sym(&mut self, s: &str) -> bool {
         if matches!(self.toks.get(self.at), Some((Tok::Sym(x), _)) if *x == s) {
             self.at += 1;
             true
@@ -36,11 +37,11 @@ impl Parser {
         }
     }
 
-    fn need(&mut self, s: &str) -> R<()> {
+    pub(crate) fn need(&mut self, s: &str) -> R<()> {
         if self.sym(s) { Ok(()) } else { self.expected(&format!("'{s}'")) }
     }
 
-    fn keyword(&mut self, k: &str) -> bool {
+    pub(crate) fn keyword(&mut self, k: &str) -> bool {
         if matches!(self.toks.get(self.at), Some((Tok::Ident(x), _)) if x == k) {
             self.at += 1;
             true
@@ -49,11 +50,11 @@ impl Parser {
         }
     }
 
-    fn need_keyword(&mut self, k: &str) -> R<()> {
+    pub(crate) fn need_keyword(&mut self, k: &str) -> R<()> {
         if self.keyword(k) { Ok(()) } else { self.expected(&format!("{k:?}")) }
     }
 
-    fn ident(&mut self) -> R<Name> {
+    pub(crate) fn ident(&mut self) -> R<Name> {
         match self.toks.get(self.at).cloned() {
             Some((Tok::Ident(text), span)) => {
                 self.at += 1;
@@ -114,7 +115,22 @@ impl Parser {
     pub fn module(&mut self) -> R<Module> {
         let mut m = Module::default();
         while self.at < self.toks.len() {
-            m.kernels.push(self.kernel()?);
+            if self.peek_ident() == Some("import") {
+                self.at += 1;
+                let Some((Tok::Text(path), span)) = self.toks.get(self.at).cloned() else { return self.expected("a file path in quotes") };
+                self.at += 1;
+                self.need(";")?;
+                m.imports.push((path, span));
+            } else if self.peek_ident() == Some("block") {
+                m.blocks.push(self.block()?);
+            } else if self.peek_ident() == Some("fn") {
+                m.functions.push(self.function()?);
+            } else {
+                m.kernels.push(self.kernel()?);
+            }
+        }
+        for k in m.kernels.iter_mut().filter(|k| k.shape == Shape::Nest) {
+            k.functions = m.functions.clone();
         }
         Ok(m)
     }
@@ -124,7 +140,8 @@ impl Parser {
         self.need_keyword("kernel")?;
         let name = self.ident()?;
         self.need_keyword("over")?;
-        let extent = self.size()?;
+        self.nest = matches!(self.toks.get(self.at + 1), Some((Tok::Sym("<"), _)));
+        let (extent, axes) = if self.nest { (Size::Int(0), self.axes()?) } else { (self.size()?, Vec::new()) };
         self.need_keyword("per")?;
         let shape = if self.keyword("row") {
             Shape::Row
@@ -136,20 +153,104 @@ impl Parser {
             Shape::Scan
         } else if self.keyword("head") {
             Shape::Head
+        } else if self.nest && self.keyword("nest") {
+            Shape::Nest
         } else {
-            return self.expected("row, element, group, scan or head");
+            return self.expected("row, element, group, scan or head, or nest after named axes");
         };
+        if self.nest && shape != Shape::Nest {
+            return Err(crate::Diagnostic::new(span, format!("named axes need per nest, not per {}", shape.word())));
+        }
         self.need_keyword("threads")?;
         let threads = self.size()?;
         self.need("{")?;
         let mut items = Vec::new();
+        let mut act = None;
         while !self.sym("}") {
             if self.at >= self.toks.len() {
                 return self.expected("'}'");
             }
+            if self.nest && self.peek_ident() == Some("act") && matches!(self.toks.get(self.at + 1), Some((Tok::Ident(_), _))) {
+                self.at += 1;
+                act = Some(self.ident()?);
+                self.need(";")?;
+                continue;
+            }
             items.push(self.item()?);
         }
-        Ok(Kernel { name, extent, shape, threads, items, span })
+        Ok(Kernel { name, extent, shape, threads, axes, functions: Vec::new(), act, items, span })
+    }
+
+    pub(crate) fn mark(&self) -> usize {
+        self.at
+    }
+
+    pub(crate) fn back(&mut self, to: usize) {
+        self.at = to;
+    }
+
+    pub(crate) fn token(&self) -> Option<&Tok> {
+        self.toks.get(self.at).map(|t| &t.0)
+    }
+
+    fn axes(&mut self) -> R<Vec<(Name, Expr)>> {
+        let mut out = Vec::new();
+        loop {
+            let name = self.ident()?;
+            self.need("<")?;
+            out.push((name, self.sum()?));
+            if !self.sym(",") {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn function(&mut self) -> R<Function> {
+        self.need_keyword("fn")?;
+        let name = self.ident()?;
+        self.need("(")?;
+        let mut args = vec![self.ident()?];
+        while self.sym(",") {
+            args.push(self.ident()?);
+        }
+        self.need(")")?;
+        self.need("=")?;
+        self.nest = true;
+        let body = self.expr()?;
+        self.need(";")?;
+        Ok(Function { name, args, body })
+    }
+
+    fn fold(&mut self) -> R<Option<Expr>> {
+        let op = match self.peek_ident() {
+            Some("sum") if self.nest => Reduce::Sum,
+            Some("max") if self.nest => Reduce::Max,
+            _ => return Ok(None),
+        };
+        let (from, span) = (self.at, self.span());
+        self.at += 1;
+        if self.sym("(") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("<"), _))) {
+            let axes = self.axes();
+            if let Ok(axes) = axes
+                && self.sym(":")
+            {
+                let body = self.expr()?;
+                self.need(")")?;
+                return Ok(Some(Expr::Fold(op, axes, Box::new(body), span)));
+            }
+        }
+        self.at = from;
+        Ok(None)
+    }
+
+    fn access(&mut self, buf: Name) -> R<Access> {
+        let index = self.expr()?;
+        let mut more = Vec::new();
+        while self.nest && self.sym(",") {
+            more.push(self.expr()?);
+        }
+        self.need("]")?;
+        Ok(Access { buf, index, more })
     }
 
     fn item(&mut self) -> R<Item> {
@@ -291,8 +392,10 @@ impl Parser {
                 }
                 let name = self.ident()?;
                 self.need("=")?;
-                let series =
-                    self.peek_ident() == Some("sum") && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _))) && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
+                let series = !self.nest
+                    && self.peek_ident() == Some("sum")
+                    && matches!(self.toks.get(self.at + 1), Some((Tok::Sym("("), _)))
+                    && matches!(self.toks.get(self.at + 2), Some((Tok::Ident(k), _)) if k == "k");
                 let rhs = if series {
                     let span = self.span();
                     self.at += 3;
@@ -324,10 +427,9 @@ impl Parser {
                 if !self.sym("[") {
                     return self.expected("'[' after a buffer name, or param, const, word, let or keep");
                 }
-                let index = self.expr()?;
-                self.need("]")?;
+                let dst = self.access(buf)?;
                 self.need("=")?;
-                Item::Store { dst: Access { buf, index }, value: self.expr()? }
+                Item::Store { dst, value: self.expr()? }
             }
             None => return self.expected("a declaration or a statement"),
         };
@@ -391,7 +493,7 @@ impl Parser {
         Ok(l)
     }
 
-    fn sum(&mut self) -> R<Expr> {
+    pub(crate) fn sum(&mut self) -> R<Expr> {
         let mut l = self.prod()?;
         loop {
             let span = self.span();
@@ -432,6 +534,9 @@ impl Parser {
     }
 
     fn atom(&mut self) -> R<Expr> {
+        if let Some(fold) = self.fold()? {
+            return Ok(fold);
+        }
         match self.toks.get(self.at).cloned() {
             Some((Tok::Number(n), span)) => {
                 self.at += 1;
@@ -444,7 +549,18 @@ impl Parser {
                 Ok(e)
             }
             Some((Tok::Ident(_), _)) => {
-                let name = self.ident()?;
+                let mut name = self.ident()?;
+                loop {
+                    let next = |n: usize| self.toks.get(self.at + n).map(|t| &t.0);
+                    if let (Some(Tok::Sym("[")), Some(Tok::Number(i)), Some(Tok::Sym("]")), Some(Tok::Sym("."))) = (next(0), next(1), next(2), next(3)) {
+                        name.text = format!("{}.{i}", name.text);
+                        self.at += 3;
+                    }
+                    if !self.sym(".") {
+                        break;
+                    }
+                    name.text = format!("{}.{}", name.text, self.ident()?.text);
+                }
                 if self.sym("(") {
                     let mut args = Vec::new();
                     if !self.sym(")") {
@@ -459,9 +575,7 @@ impl Parser {
                     return Ok(Expr::Call(name, args));
                 }
                 if self.sym("[") {
-                    let index = self.expr()?;
-                    self.need("]")?;
-                    return Ok(Expr::Index(Box::new(Access { buf: name, index })));
+                    return Ok(Expr::Index(Box::new(self.access(name)?)));
                 }
                 Ok(Expr::Name(name))
             }

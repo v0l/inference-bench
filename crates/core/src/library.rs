@@ -243,6 +243,12 @@ fn is_text_generation(arch: &str) -> bool {
 
 pub fn specrt_support(config: &Value) -> Support {
     let text = config.to_string();
+    if let Some(transducer) = specrt::speech::service::transducer_support(&text) {
+        return match transducer {
+            Ok(name) => Support::yes("specrt", &format!("speech to text, {name} transducer, served on /v1/audio/transcriptions on the CPU")),
+            Err(e) => Support::no("specrt", e.to_string()),
+        };
+    }
     match specrt::spec::Spec::from_hf_config(&text) {
         Ok(spec) => Support { backend: "specrt", supported: true, reason: format!("{} on CUDA", describe_spec(&spec)) },
         Err(e) => match specrt::spec::Spec::from_hf_config_duplex(&text) {
@@ -1244,6 +1250,19 @@ mod tests {
         config["quantization_config"] = serde_json::json!({"quant_method": "gptq", "bits": 4});
         let s = specrt_support(&config);
         assert!(!s.supported && s.reason.contains("quantization") && s.reason.contains("gptq"), "{}", s.reason);
+    }
+
+    #[test]
+    fn a_zipformer_checkpoint_is_a_transcription_model_and_other_formats_say_why_not() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/zipformer-en-ru-uk/config.json");
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let s = specrt_support(&config);
+        assert!(s.supported && s.reason.contains("/v1/audio/transcriptions"), "{}", s.reason);
+        assert_eq!(kind_of_config(&config.to_string()), specrt::media::ModelKind::Transcription);
+        config["format"] = serde_json::json!("TZF7");
+        config["architecture"] = serde_json::json!("zapformer");
+        let s = specrt_support(&config);
+        assert!(!s.supported && s.reason.contains("zapformer") && s.reason.contains("TZF7"), "{}", s.reason);
     }
 
     #[test]

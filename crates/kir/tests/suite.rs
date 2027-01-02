@@ -29,6 +29,7 @@ mod msl_flash;
 mod msl_gemm;
 mod msl_gemv;
 mod msl_ops;
+mod nest;
 mod pair1;
 mod ple;
 mod prims;

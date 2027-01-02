@@ -1,0 +1,75 @@
+import "activation.kir";
+import "conv.kir";
+import "linear.kir";
+import "tensor.kir";
+
+kernel vad_window over i < dim(chunk, 0) + 2 * dim(before, 0) per nest threads 256 {
+    param before: f32 activation read;
+    param chunk: f32 activation read;
+    param y: f32 activation write;
+    let c = dim(before, 0);
+    let n = dim(chunk, 0);
+    y[i] = select(i < c, before[i], select(i < c + n, chunk[i - dim(before, 0)], chunk[2 * dim(chunk, 0) + dim(before, 0) - 2 - i]));
+}
+
+kernel vad_tail over i < dim(before, 0) per nest threads 256 {
+    param before: f32 activation read;
+    param chunk: f32 activation read;
+    param y: f32 activation write;
+    y[i] = chunk[dim(chunk, 0) - dim(before, 0) + i];
+}
+
+kernel stft_magnitude over t < (dim(x, 0) - dim(basis, 2)) / hop + 1, k < dim(basis, 0) / 2 per nest threads 256 {
+    param x: f32 activation read;
+    param basis: f32 weight read;
+    param y: f32 activation write;
+    symbol hop: i32;
+    let re = sum(i < dim(basis, 2): x[t * hop + i] * basis[k, 0, i]);
+    let im = sum(i < dim(basis, 2): x[t * hop + i] * basis[dim(basis, 0) / 2 + k, 0, i]);
+    y[t, k] = sqrt(re * re + im * im);
+}
+
+kernel vad_speech over o < 1 per nest threads 256 {
+    param h: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    y[o] = sigmoid(sum(i < dim(h, 0): max(h[i], 0) * w[0, i, 0]) + b[0]);
+}
+
+block vad_start(m: weights) {
+    buffer before: f32[64];
+    buffer h: f32[dim(m.decoder.rnn.weight_hh, 1)];
+    buffer c: f32[dim(m.decoder.rnn.weight_hh, 1)];
+    zeros(64) -> before;
+    zeros(dim(m.decoder.rnn.weight_hh, 1)) -> h;
+    zeros(dim(m.decoder.rnn.weight_hh, 1)) -> c;
+}
+
+block vad_layer(x: f32[t, c], m: weights, stride: i32, y: f32[s, d]) {
+    conv_line(x, m.reparam_conv.weight, m.reparam_conv.bias, stride, 1) -> y act relu;
+}
+
+block vad(chunk: f32[n], before: f32[tail], h: f32[d], c: f32[d], m: weights) {
+    buffer wave: f32[n + 2 * tail];
+    buffer mag: f32[4, 129];
+    buffer a: f32[4, 128];
+    buffer b: f32[2, 64];
+    buffer e: f32[1, 64];
+    buffer g: f32[1, 128];
+    buffer row: f32[128];
+    buffer gates: f32[4 * d];
+    buffer speech: f32[1];
+    vad_window(before, chunk) -> wave;
+    vad_tail(before, chunk) -> before;
+    stft_magnitude(wave, m.stft.forward_basis_buffer, 128) -> mag;
+    vad_layer(mag, m.encoder[0], 1, a);
+    vad_layer(a, m.encoder[1], 2, b);
+    vad_layer(b, m.encoder[2], 2, e);
+    vad_layer(e, m.encoder[3], 1, g);
+    take_row(g, 0) -> row;
+    lstm_gates(row, h, m.decoder.rnn.weight_ih, m.decoder.rnn.weight_hh, m.decoder.rnn.bias_ih, m.decoder.rnn.bias_hh) -> gates;
+    lstm_cell(gates, c) -> c;
+    lstm_hidden(gates, c) -> h;
+    vad_speech(h, m.decoder.decoder[2].weight, m.decoder.decoder[2].bias) -> speech;
+}

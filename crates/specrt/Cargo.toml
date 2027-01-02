@@ -38,6 +38,7 @@ half = "2.7.1"
 dirs.workspace = true
 memmap2 = "0.9"
 libc = "0.2"
+rten-onnx = "0.28"
 rayon = "1"
 safetensors = "0.7"
 serde.workspace = true

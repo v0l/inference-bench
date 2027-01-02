@@ -54,6 +54,8 @@ pub mod media;
 pub mod media_encode;
 pub mod mp4;
 pub mod mtp;
+pub mod nest_cuda;
+pub mod nest_program;
 pub mod notes;
 pub mod nvfp4;
 pub mod nvrtc;

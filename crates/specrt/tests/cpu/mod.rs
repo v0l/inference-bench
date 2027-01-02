@@ -51,6 +51,7 @@ mod storage_solver;
 mod storage_v41_flash;
 mod tile_scan_library;
 mod tp_latent;
+mod transducer;
 mod unipc;
 mod vae;
 mod vision;

@@ -1,0 +1,44 @@
+import "activation.kir";
+
+kernel linear over t < dim(x, 0), o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    act f;
+    y[t, o] = f(sum(i < dim(w, 1): x[t, i] * w[o, i]) + b[o]);
+}
+
+kernel linear_add over t < dim(x, 0), o < dim(w, 0) per nest threads 256 {
+    param base: f32 activation read;
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    y[t, o] = base[t, o] + sum(i < dim(w, 1): x[t, i] * w[o, i]) + b[o];
+}
+
+kernel project over t < dim(x, 0), o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param y: f32 activation write;
+    y[t, o] = sum(i < dim(w, 1): x[t, i] * w[o, i]);
+}
+
+kernel linear_row over o < dim(w, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param b: f32 weight read;
+    param y: f32 activation write;
+    act f;
+    y[o] = f(sum(i < dim(w, 1): x[i] * w[o, i]) + b[o]);
+}
+
+kernel gated_row_add over o < dim(w, 0) per nest threads 256 {
+    param base: f32 activation read;
+    param x: f32 activation read;
+    param w: f32 weight read;
+    param gate: f32 weight read;
+    param y: f32 activation write;
+    y[o] = base[o] + gate[0] * sum(i < dim(w, 1): x[i] * w[o, i]);
+}

@@ -12,6 +12,7 @@ mod head;
 mod linear;
 mod mel;
 mod moe;
+mod nest;
 mod ops;
 pub(crate) mod paged;
 mod quant;
@@ -181,6 +182,7 @@ pub fn emit_kernel(k: &Kernel) -> Result<String, String> {
         Body::Recurrence(c) => c.emit_cuda(k)?,
         Body::Seq(c) => c.emit_cuda(k)?,
         Body::Head(h) => h.emit_cuda(k.name, &k.params)?,
+        Body::Nest(n) => n.emit_cuda(k)?,
         Body::RmsNorm { .. } | Body::AddRmsNorm { .. } | Body::NormAdd { .. } | Body::Pointwise { .. } | Body::Add { .. } | Body::GatedActivation { .. } => {
             return Err(format!("{}: this body lowers to a compose kernel", k.name));
         }

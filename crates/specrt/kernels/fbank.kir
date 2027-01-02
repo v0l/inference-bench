@@ -1,0 +1,101 @@
+fn mel(hz) = 1127 * log(1 + hz / 700);
+fn turn(k, n) = 6.283185307179586 * (k - n * floor(k / n)) / n;
+fn mirror(at, n) = select(at < 0, -at - 1, min(at, 2 * n - 1 - at));
+
+kernel fbank_frames over i < (dim(pcm, 0) + hop / 2) / hop, j < length per nest threads 256 {
+    param pcm: f32 activation read;
+    param y: f32 activation write;
+    symbol hop: i32;
+    symbol length: i32;
+    y[i, j] = pcm[mirror(i * hop + hop / 2 - length / 2 + j, dim(pcm, 0))];
+}
+
+kernel fbank_mean over i < dim(x, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    y[i] = sum(k < dim(x, 1): x[i, k]) / dim(x, 1);
+}
+
+kernel fbank_centre over i < dim(x, 0), j < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param mean: f32 activation read;
+    param y: f32 activation write;
+    y[i, j] = x[i, j] - mean[i];
+}
+
+kernel fbank_window over i < dim(x, 0), j < dim(x, 1) per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    symbol emphasis: f32;
+    symbol power: f32;
+    let hann = 0.5 - 0.5 * cos(6.283185307179586 * j / (dim(x, 1) - 1));
+    y[i, j] = (x[i, j] - emphasis * x[i, max(j - 1, 0)]) * exp(power * log(max(hann, 1e-30)));
+}
+
+kernel fbank_cosine over k < n_fft / 2, j < length per nest threads 256 {
+    param y: f32 activation write;
+    symbol n_fft: i32;
+    symbol length: i32;
+    y[k, j] = cos(turn(k * j, n_fft));
+}
+
+kernel fbank_sine over k < n_fft / 2, j < length per nest threads 256 {
+    param y: f32 activation write;
+    symbol n_fft: i32;
+    symbol length: i32;
+    y[k, j] = sin(turn(k * j, n_fft));
+}
+
+kernel fbank_dft over i < dim(x, 0), k < dim(basis, 0) per nest threads 256 {
+    param x: f32 activation read;
+    param basis: f32 activation read;
+    param y: f32 activation write;
+    y[i, k] = sum(j < dim(x, 1): x[i, j] * basis[k, j]);
+}
+
+kernel fbank_power over i < dim(re, 0), k < dim(re, 1) per nest threads 256 {
+    param re: f32 activation read;
+    param im: f32 activation read;
+    param y: f32 activation write;
+    y[i, k] = re[i, k] * re[i, k] + im[i, k] * im[i, k];
+}
+
+kernel fbank_bank over b < bins, k < n_fft / 2 per nest threads 256 {
+    param y: f32 activation write;
+    symbol bins: i32;
+    symbol n_fft: i32;
+    symbol rate: f32;
+    symbol fmin: f32;
+    symbol fmax: f32;
+    let step = (mel(fmax) - mel(fmin)) / (bins + 1);
+    let at = mel(k * rate / n_fft) - mel(fmin);
+    y[b, k] = max(0, min(at / step - b, b + 2 - at / step));
+}
+
+kernel fbank_log over i < dim(power, 0), b < dim(bank, 0) per nest threads 256 {
+    param power: f32 activation read;
+    param bank: f32 activation read;
+    param y: f32 activation write;
+    y[i, b] = log(max(sum(k < dim(bank, 1): power[i, k] * bank[b, k]), 0.00000011920929));
+}
+
+block kaldi_fbank(pcm: f32[n], rate: f32, hop: i32, length: i32, n_fft: i32, bins: i32, fmin: f32, fmax: f32, emphasis: f32, power: f32, fbank: f32[i, b]) {
+    buffer frame: f32[(n + hop / 2) / hop, length];
+    buffer mean: f32[dim(frame, 0)];
+    buffer cosine: f32[n_fft / 2, length];
+    buffer sine: f32[n_fft / 2, length];
+    buffer re: f32[dim(frame, 0), n_fft / 2];
+    buffer im: f32[dim(frame, 0), n_fft / 2];
+    buffer bank: f32[bins, n_fft / 2];
+    fbank_frames(pcm, hop, length) -> frame;
+    fbank_mean(frame) -> mean;
+    fbank_centre(frame, mean) -> frame;
+    fbank_window(frame, emphasis, power) -> frame;
+    fbank_cosine(n_fft, length) -> cosine;
+    fbank_sine(n_fft, length) -> sine;
+    fbank_dft(frame, cosine) -> re;
+    fbank_dft(frame, sine) -> im;
+    fbank_power(re, im) -> re;
+    fbank_bank(bins, n_fft, rate, fmin, fmax) -> bank;
+    fbank_log(re, bank) -> fbank;
+}

@@ -1,0 +1,260 @@
+import "../kernels/activation.kir";
+import "../kernels/attention.kir";
+import "../kernels/conv.kir";
+import "../kernels/fbank.kir";
+import "../kernels/linear.kir";
+import "../kernels/silero_vad.kir";
+import "../kernels/tensor.kir";
+import "../kernels/transducer.kir";
+
+block front(pcm: f32[n]) {
+    buffer fbank: f32[(n + 80) / 160, 80];
+    kaldi_fbank(pcm, 16000, 160, 400, 512, 80, 20, 7600, 0.97, 0.85, fbank);
+}
+
+block embed(fbank: f32[t, bins], m: weights, x: f32[s, d]) {
+    buffer one: f32[t, bins, 1];
+    buffer two: f32[t - 2, bins, dim(m.conv[0].weight, 0)];
+    buffer three: f32[(t - 5) / 2 + 1, (bins - 3) / 2 + 1, dim(m.conv[4].weight, 0)];
+    buffer img: f32[s, ((bins - 3) / 2 - 2) / 2 + 1, dim(m.conv[7].weight, 0)];
+    buffer taps: f32[7, 7, dim(img, 2)];
+    buffer mixed: f32[s, dim(img, 1), dim(img, 2)];
+    buffer wide: f32[s, dim(img, 1), dim(m.convnext.pointwise_conv1.weight, 0)];
+    image(fbank) -> one;
+    conv2d(one, m.conv[0].weight, m.conv[0].bias, 1, 1, 1) -> two act swoosh_r;
+    conv2d(two, m.conv[4].weight, m.conv[4].bias, 2, 2, 0) -> three act swoosh_r;
+    conv2d(three, m.conv[7].weight, m.conv[7].bias, 1, 2, 0) -> img act swoosh_r;
+    depthwise_taps(m.convnext.depthwise_conv.weight) -> taps;
+    depthwise2d(img, taps, m.convnext.depthwise_conv.bias) -> mixed;
+    pointwise2d(mixed, m.convnext.pointwise_conv1.weight, m.convnext.pointwise_conv1.bias) -> wide act swoosh_l;
+    pointwise2d_add(img, wide, m.convnext.pointwise_conv2.weight, m.convnext.pointwise_conv2.bias) -> img;
+    flatten_linear(img, m.out.weight, m.out.bias) -> x;
+    bias_norm(x, m.out_norm);
+}
+
+block feed_forward(x: f32[t, c], m: weights) {
+    buffer y: f32[t, dim(m.in_proj.weight, 0)];
+    linear(x, m.in_proj.weight, m.in_proj.bias) -> y act swoosh_l;
+    linear_add(x, y, m.out_proj.weight, m.out_proj.bias) -> x;
+}
+
+block self_attention(x: f32[t, c], m: weights, share: f32[h, i, j]) {
+    buffer y: f32[t, dim(m.in_proj.weight, 0)];
+    linear(x, m.in_proj.weight, m.in_proj.bias) -> y;
+    attend(share, y, h) -> y;
+    linear_add(x, y, m.out_proj.weight, m.out_proj.bias) -> x;
+}
+
+block nonlin_attention(x: f32[t, c], m: weights, share: f32[h, i, j]) {
+    buffer z: f32[t, dim(m.in_proj.weight, 0)];
+    buffer y: f32[t, dim(z, 1) / 3];
+    linear(x, m.in_proj.weight, m.in_proj.bias) -> z;
+    nonlin_gate(z) -> y;
+    attend(share, y, 1) -> y;
+    nonlin_scale(y, z) -> y;
+    linear_add(x, y, m.out_proj.weight, m.out_proj.bias) -> x;
+}
+
+block convolution(x: f32[t, c], m: weights) {
+    buffer z: f32[t, 2 * c];
+    buffer g: f32[t, c];
+    buffer near: f32[dim(m.depthwise_conv.chunkwise_conv.weight, 2), c];
+    buffer before: f32[dim(m.depthwise_conv.causal_conv.weight, 2), c];
+    buffer y: f32[t, c];
+    buffer past: f32[t, c];
+    linear(x, m.in_proj.weight, m.in_proj.bias) -> z;
+    glu(z) -> g;
+    line_taps(m.depthwise_conv.chunkwise_conv.weight) -> near;
+    line_taps(m.depthwise_conv.causal_conv.weight) -> before;
+    depthwise_line(g, near, m.depthwise_conv.chunkwise_conv.bias, dim(near, 0) / 2) -> y;
+    depthwise_line(g, before, m.depthwise_conv.causal_conv.bias, dim(before, 0) - 1) -> past;
+    chunk_edges(y, m.depthwise_conv.chunkwise_conv_scale, past) -> y act swoosh_r;
+    linear_add(x, y, m.out_proj.weight, m.out_proj.bias) -> x;
+}
+
+block layer(x: f32[t, c], m: weights, pe: f32[n, e], heads: i32, query: i32, pos: i32) {
+    buffer orig: f32[t, c];
+    buffer p: f32[t, dim(m.self_attn_weights.in_proj.weight, 0)];
+    buffer far: f32[n, heads * pos];
+    buffer share: f32[heads, t, t];
+    fit(x, c) -> orig;
+    linear(x, m.self_attn_weights.in_proj.weight, m.self_attn_weights.in_proj.bias) -> p;
+    project(pe, m.self_attn_weights.linear_pos.weight) -> far;
+    relative_scores(p, far, heads, query, pos) -> share;
+    softmax_scores(share);
+    feed_forward(x, m.feed_forward1);
+    nonlin_attention(x, m.nonlin_attention, share);
+    self_attention(x, m.self_attn1, share);
+    convolution(x, m.conv_module1);
+    feed_forward(x, m.feed_forward2);
+    bypass(orig, x, m.bypass_mid.bypass_scale) -> x;
+    self_attention(x, m.self_attn2, share);
+    convolution(x, m.conv_module2);
+    feed_forward(x, m.feed_forward3);
+    bias_norm(x, m.norm);
+    bypass(orig, x, m.bypass.bypass_scale) -> x;
+}
+
+block layers(x: f32[t, c], m: weights, count: i32, pos_dim: i32, heads: i32, query: i32, pos: i32) {
+    buffer offsets: f32[2 * t - 1];
+    buffer pe: f32[2 * t - 1, pos_dim];
+    relative_offsets(x, pos_dim) -> offsets;
+    relative_encoding(offsets, pos_dim) -> pe;
+    for l < count {
+        layer(x, m.layers[l], pe, heads, query, pos);
+    }
+}
+
+block stack(x: f32[t, widest], full: f32[t, widest], m: weights, wide: i32, factor: i32, count: i32, pos_dim: i32, heads: i32, query: i32, pos: i32) {
+    buffer own: f32[t, wide];
+    fit(x, wide) -> own;
+    if factor == 1 {
+        layers(own, m, count, pos_dim, heads, query, pos);
+    } else {
+        buffer low: f32[(t + factor - 1) / factor, wide];
+        downsample(own, m.downsample, low);
+        layers(low, m.encoder, count, pos_dim, heads, query, pos);
+        upsample_bypass(own, low, m.out_combiner.bypass_scale, factor) -> own;
+    }
+    overlay(full, own) -> full;
+    fit(own, widest) -> x;
+}
+
+block encode(fbank: f32[t, bins], ids: f32[v], m: weights, language: i32, n_stacks: i32, pos_dim: i32, encoder_dim: table, downsampling_factor: table, num_encoder_layers: table, num_heads: table, query_head_dim: table, pos_head_dim: table) {
+    buffer first: f32[(t - 5) / 2 - 1, dim(m.encoder_embed.out.weight, 0)];
+    buffer x: f32[dim(first, 0), dim(m.joiner.encoder_proj.weight, 1)];
+    buffer full: f32[dim(first, 0), dim(x, 1)];
+    buffer encoded: f32[(dim(first, 0) + 1) / 2, dim(full, 1)];
+    buffer sound: f32[dim(encoded, 0), dim(m.joiner.encoder_proj.weight, 0)];
+    buffer rows: f32[v, dim(m.joiner.output_linear.weight, 1)];
+    buffer base: f32[v];
+    embed(fbank, m.encoder_embed, first);
+    add_row(first, m.lang_embed.weight, language) -> first;
+    zeros_like(first, dim(full, 1)) -> full;
+    fit(first, dim(full, 1)) -> x;
+    for s < n_stacks {
+        stack(x, full, m.encoder.encoders[s], encoder_dim[s], downsampling_factor[s], num_encoder_layers[s], pos_dim, num_heads[s], query_head_dim[s], pos_head_dim[s]);
+    }
+    downsample(full, m.encoder.downsample_output, encoded);
+    linear(encoded, m.joiner.encoder_proj.weight, m.joiner.encoder_proj.bias) -> sound;
+    gather_rows(m.joiner.output_linear.weight, ids) -> rows;
+    gather(m.joiner.output_linear.bias, ids) -> base;
+}
+
+block decode_start(m: weights) {
+    buffer h: f32[dim(m.decoder.lstm_proj.weight, 1)];
+    buffer c: f32[dim(m.decoder.lstm_proj.weight, 1)];
+    zeros(dim(h, 0)) -> h;
+    zeros(dim(c, 0)) -> c;
+}
+
+block decode_memory(tokens: f32[k], h: f32[d], c: f32[d], said: f32[o], m: weights) {
+    buffer last: f32[1, dim(m.decoder.embedding.weight, 1)];
+    buffer row: f32[dim(last, 1)];
+    buffer id: f32[1];
+    buffer gates: f32[4 * d];
+    last_entry(tokens) -> id;
+    gather_rows(m.decoder.embedding.weight, id) -> last;
+    take_row(last, 0) -> row;
+    lstm_gates(row, h, m.decoder.lstm.weight_ih_l0, m.decoder.lstm.weight_hh_l0, m.decoder.lstm.bias_ih_l0, m.decoder.lstm.bias_hh_l0) -> gates;
+    lstm_cell(gates, c) -> c;
+    lstm_hidden(gates, c) -> h;
+    gated_row_add(said, h, m.decoder.lstm_proj.weight, m.decoder.lstm_gate_m.g) -> said;
+}
+
+block decode_said(tokens: f32[k], said: f32[o], m: weights) {
+    stateless_context(m.decoder.embedding.weight, tokens, m.decoder.conv.weight) -> said;
+}
+
+block decode_joined(said: f32[o], joined: f32[j], m: weights) {
+    linear_row(said, m.joiner.decoder_proj.weight, m.joiner.decoder_proj.bias) -> joined;
+}
+
+block decode_recurrent(tokens: f32[k], h: f32[d], c: f32[d], m: weights) {
+    buffer said: f32[dim(m.decoder.conv.weight, 0)];
+    buffer joined: f32[dim(m.joiner.decoder_proj.weight, 0)];
+    decode_said(tokens, said, m);
+    decode_memory(tokens, h, c, said, m);
+    decode_joined(said, joined, m);
+}
+
+block decode_stateless(tokens: f32[k], m: weights) {
+    buffer said: f32[dim(m.decoder.conv.weight, 0)];
+    buffer joined: f32[dim(m.joiner.decoder_proj.weight, 0)];
+    decode_said(tokens, said, m);
+    decode_joined(said, joined, m);
+}
+
+block pick(v: f32[n], best: f32[one], logprob: f32[one]) {
+    buffer top: f32[1];
+    peak(v) -> top;
+    peak_at(v, top) -> best;
+    peak_log_probability(v, top) -> logprob;
+}
+
+block join_step(sound: f32[t, o], joined: f32[o], rows: f32[v, o], base: f32[v], ids: f32[v], m: weights, at: i32, blank: i32) {
+    buffer both: f32[o];
+    buffer logits: f32[v];
+    buffer best: f32[1];
+    buffer logprob: f32[1];
+    buffer id: f32[1];
+    buffer move: f32[1];
+    join(sound, joined, at) -> both;
+    linear_row(both, rows, base) -> logits;
+    pick(logits, best, logprob);
+    gather(ids, best) -> id;
+    if has(m.joiner.duration_linear.weight) {
+        buffer durations: f32[dim(m.joiner.duration_linear.weight, 0)];
+        buffer likely: f32[1];
+        linear_row(both, m.joiner.duration_linear.weight, m.joiner.duration_linear.bias) -> durations;
+        allowed_moves(durations, id, blank) -> durations;
+        pick(durations, move, likely);
+    } else {
+        blank_move(id, blank) -> move;
+    }
+}
+
+family zipformer {
+    match {
+        config {
+            architecture = ["zipformer"];
+            format = ["TZF3"];
+        }
+    }
+    transducer {
+        greedy {
+            max_symbols = 3;
+            max_zero_run = 5;
+        }
+        name = "zipformer";
+        rate = 16000;
+        segment {
+            cap = 500;
+            context_pause = 100;
+            context_sentence = 25;
+            frame = 640;
+            lag = 0.32;
+            lead = 25;
+            lead_min = 8;
+            min_features = 16;
+            pause_keep = 20;
+            pause_max = 40;
+            quiet = 75;
+            tail = 12800;
+            touch = 3;
+        }
+        text {
+            ends = ".?!…។؟";
+            silent = [12];
+            trim = ",;:—–-،؛";
+            vocab = "tokens.json";
+        }
+        vad {
+            chunk = 512;
+            file = "silero_vad.onnx";
+            off = 0.35;
+            on = 0.5;
+            prefixes = ["16k/", "If_0_then_branch__Inline_0__"];
+        }
+    }
+}

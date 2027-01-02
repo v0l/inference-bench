@@ -177,6 +177,9 @@ impl Scope<'_> {
             self.scan_kernel();
             return;
         }
+        if k.shape == Shape::Nest {
+            return;
+        }
         if k.shape == Shape::Head {
             self.head_kernel();
             return;

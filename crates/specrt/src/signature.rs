@@ -216,6 +216,8 @@ fn class_of(body: &kir::Body) -> Class {
         },
         kir::Body::Recurrence(_) => Class::Scan,
         kir::Body::Head(_) => Class::Elementwise,
+        kir::Body::Nest(n) if n.reduces.is_empty() => Class::Elementwise,
+        kir::Body::Nest(_) => Class::RowReduce,
         kir::Body::Seq(kir::recur::SeqBody::Conv { .. }) => Class::Scan,
         kir::Body::Seq(kir::recur::SeqBody::GroupNorm { .. } | kir::recur::SeqBody::GroupMap(_) | kir::recur::SeqBody::GroupJoin(_)) => Class::RowReduce,
         kir::Body::Seq(kir::recur::SeqBody::TokenHash(_)) => Class::Gather,

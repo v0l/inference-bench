@@ -66,7 +66,8 @@ pub enum Expr {
     Call(&'static str, Vec<Expr>),
 }
 
-const UNARY: [(&str, &str, &str, &str); 12] = [
+const UNARY: [(&str, &str, &str, &str); 13] = [
+    ("atan", "atanf", "atan", "metal::atan"),
     ("erf", "erff", "", ""),
     ("log1p", "log1pf", "", ""),
     ("floor", "floorf", "floor", "metal::floor"),
@@ -379,6 +380,7 @@ impl Expr {
                     ("sin", [a]) => a.sin(),
                     ("cos", [a]) => a.cos(),
                     ("tanh", [a]) => a.tanh(),
+                    ("atan", [a]) => a.atan(),
                     ("exp", [a]) => a.exp(),
                     ("log", [a]) => a.ln(),
                     ("log1p", [a]) => a.ln_1p(),

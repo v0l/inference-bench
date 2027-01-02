@@ -1,0 +1,3 @@
+fn relu(v) = max(v, 0);
+fn swoosh_l(v) = max(v - 4, 0) + log1p(exp(-abs(v - 4))) - 0.08 * v - 0.035;
+fn swoosh_r(v) = max(v - 1, 0) + log1p(exp(-abs(v - 1))) - 0.08 * v - 0.3132617;

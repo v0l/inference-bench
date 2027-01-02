@@ -1,11 +1,14 @@
 pub mod ast;
+pub mod block;
 mod check;
 pub mod cli;
 pub mod convert;
 mod gather;
 mod index;
 mod lex;
+pub mod link;
 mod lower;
+mod nest;
 mod parse;
 
 pub use ast::{Module, Span};
@@ -54,16 +57,24 @@ impl From<Diagnostic> for Diagnostics {
     }
 }
 
+fn text(k: &ast::Kernel) -> Result<String, Diagnostics> {
+    match k.shape {
+        ast::Shape::Nest => nest::toml(k).map_err(Diagnostics),
+        _ => lower::toml(k).map_err(Diagnostics::from),
+    }
+}
+
 pub fn parse(src: &str) -> Result<Module, Diagnostics> {
     let toks = lex::tokens(src)?;
     let lines = src.split('\n').count() as u32;
     let last = src.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32;
     let module = parse::Parser::new(toks, Span { line: lines, col: last + 1 }).module()?;
     let mut errors = check::check(&module);
+    errors.extend(module.imports.iter().map(|(path, span)| Diagnostic::new(*span, format!("this text has no file, so it cannot import {path}"))));
     if errors.is_empty() {
         for k in &module.kernels {
-            if let Err(e) = lower::toml(k) {
-                errors.push(e);
+            if let Err(e) = text(k) {
+                errors.extend(e.0);
             }
         }
     }
@@ -72,7 +83,7 @@ pub fn parse(src: &str) -> Result<Module, Diagnostics> {
 }
 
 pub fn toml(module: &Module) -> Result<Vec<String>, Diagnostics> {
-    module.kernels.iter().map(|k| lower::toml(k).map_err(Diagnostics::from)).collect()
+    module.kernels.iter().map(text).collect()
 }
 
 pub fn describe(module: &Module) -> Result<Vec<Description>, Diagnostics> {
@@ -80,11 +91,10 @@ pub fn describe(module: &Module) -> Result<Vec<Description>, Diagnostics> {
         .kernels
         .iter()
         .map(|k| {
-            let text = lower::toml(k)?;
-            Description::parse(&text).map_err(|e| Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text)))
+            let text = text(k)?;
+            Description::parse(&text).map_err(|e| Diagnostics::from(Diagnostic::new(k.span, format!("kernel {:?}: {e}", k.name.text))))
         })
-        .collect::<Result<_, Diagnostic>>()
-        .map_err(Diagnostics::from)
+        .collect()
 }
 
 pub fn lower(module: &Module, target: &kir::Target, shape: &Shape) -> Result<Vec<kir::Kernel>, Diagnostics> {
