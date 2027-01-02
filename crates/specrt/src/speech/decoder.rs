@@ -2,6 +2,7 @@ use crate::plan::{Buf, NormKind, Op, Phase, Plan, Weight};
 use crate::spec::Spec;
 use crate::weights::Checkpoint;
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 pub struct HostDecoder {
@@ -9,6 +10,7 @@ pub struct HostDecoder {
     pub prefill: Plan,
     pub decode: Plan,
     weights: BTreeMap<String, Vec<f32>>,
+    linear: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
     inputs: Vec<kir::Kernel>,
     pub bf16: bool,
 }
@@ -82,7 +84,7 @@ impl HostDecoder {
             weights.insert(n, v);
         }
         let inputs = crate::codegen::input_kernels(&spec, &kir::Target::sm_120())?;
-        Ok(HostDecoder { spec, prefill, decode, weights, inputs, bf16 })
+        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16 })
     }
 
     fn w(&self, name: &str) -> Result<&[f32]> {
@@ -187,6 +189,15 @@ impl HostDecoder {
     }
 
     pub fn linear_weights(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
+        if let Some(v) = self.linear.lock().unwrap().get(&(weight.name(), layer)) {
+            return Ok((v.0.clone(), v.1.clone(), v.2, v.3));
+        }
+        let built = self.build_linear(weight, layer)?;
+        self.linear.lock().unwrap().insert((weight.name(), layer), (built.0.clone(), built.1.clone(), built.2, built.3));
+        Ok(built)
+    }
+
+    fn build_linear(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
         let s = crate::gemm::linear_shape(&self.spec, weight.name());
         let names = weight.tensors(&self.spec);
         let mut w = Vec::with_capacity(s.n * s.k);
@@ -249,7 +260,7 @@ impl HostDecoder {
         let scale = a.query_scalar.map_or(1.0 / (hd as f32).sqrt(), |s| (1.0 / s.sqrt()) as f32);
         let rows = q.len() / width;
         let mut out = vec![0f32; q.len()];
-        for r in 0..rows {
+        let attend_row = |r: usize, row: &mut [f32]| {
             let visible = causal_from.map_or(n_keys, |start| start + r + 1);
             for hh in 0..heads {
                 let qv = &q[r * width + hh * hd..r * width + (hh + 1) * hd];
@@ -258,8 +269,15 @@ impl HostDecoder {
                 let e: Vec<f32> = scores.iter().map(|s| (s - m).exp()).collect();
                 let z: f32 = e.iter().sum();
                 for i in 0..hd {
-                    out[r * width + hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
+                    row[hh * hd + i] = (0..visible).map(|k| e[k] * values[k * width + hh * hd + i]).sum::<f32>() / z;
                 }
+            }
+        };
+        if rayon::current_thread_index().is_some() {
+            out.par_chunks_mut(width).enumerate().for_each(|(r, row)| attend_row(r, row));
+        } else {
+            for r in 0..rows {
+                attend_row(r, &mut out[r * width..(r + 1) * width]);
             }
         }
         out

@@ -1,6 +1,7 @@
 use super::graph::{SpeechOp, SpeechPlan};
 use crate::vae::host::Weights;
 use anyhow::{Result, ensure};
+use rayon::prelude::*;
 
 pub fn gelu(x: f32) -> f32 {
     crate::codec::host::gelu(x)
@@ -21,11 +22,10 @@ pub fn frames(plan: &SpeechPlan, pcm: &[f32]) -> Vec<f32> {
 
 pub fn matmul(x: &[f32], rows: usize, cin: usize, w: &[f32], cout: usize, bias: Option<&[f32]>) -> Vec<f32> {
     let mut y = vec![0f32; rows * cout];
-    crate::hostcpu::fill(&mut y, |i| {
-        let (r, n) = (i / cout, i % cout);
-        let acc: f32 = w[n * cin..(n + 1) * cin].iter().zip(&x[r * cin..(r + 1) * cin]).map(|(a, b)| a * b).sum();
-        acc + bias.map_or(0.0, |b| b[n])
-    });
+    crate::hostcpu::gemm_t(x, rows, cin, w, cout, &mut y);
+    if let Some(b) = bias {
+        y.chunks_mut(cout).for_each(|row| row.iter_mut().enumerate().for_each(|(n, v)| *v += b[n]));
+    }
     y
 }
 
@@ -36,12 +36,16 @@ fn eval(e: &kir::expr::Expr, names: &[(&str, f32)]) -> Result<f32> {
 }
 
 pub fn log_mel(plan: &SpeechPlan, pcm: &[f32]) -> Result<Vec<f32>> {
+    log_mel_with(&plan.mel.dft_table(), &plan.mel.mel_bank(), plan, pcm)
+}
+
+pub fn log_mel_with(dft: &[f32], bank: &[f32], plan: &SpeechPlan, pcm: &[f32]) -> Result<Vec<f32>> {
     let m = &plan.mel;
     let (fr, freqs) = (m.frames, m.freqs());
-    let spec = matmul(&frames(plan, pcm), fr, m.n_fft, &m.dft_table(), 2 * freqs, None);
+    let spec = matmul(&frames(plan, pcm), fr, m.n_fft, dft, 2 * freqs, None);
     let power: Vec<f32> = spec.chunks(2).map(|c| c[0] * c[0] + c[1] * c[1]).collect();
-    let mel = matmul(&power, fr, freqs, &m.mel_bank(), m.bins, None);
-    let logged: Vec<f32> = mel.iter().map(|v| eval(&m.log, &[("m", *v)])).collect::<Result<_>>()?;
+    let mel = matmul(&power, fr, freqs, bank, m.bins, None);
+    let logged = mel.iter().map(|v| eval(&m.log, &[("m", *v)])).collect::<Result<Vec<f32>>>()?;
     let top = logged.iter().copied().fold(f32::MIN, f32::max);
     logged.iter().map(|v| eval(&m.out, &[("v", eval(&m.floor, &[("v", *v), ("top", top)])?)])).collect()
 }
@@ -53,18 +57,35 @@ pub struct Conv {
 
 pub fn padded_conv(x: &[f32], t_in: usize, cin: usize, c: &Conv, cout: usize, k: usize, stride: usize, pad: usize, t_out: usize) -> Vec<f32> {
     let mut y = vec![0f32; t_out * cout];
-    for o in 0..t_out {
-        for n in 0..cout {
-            let mut acc = c.b[n];
-            for tap in 0..k {
-                let p = (o * stride + tap) as isize - pad as isize;
-                if p < 0 || p as usize >= t_in {
-                    continue;
+    if rayon::current_thread_index().is_some() {
+        y.par_chunks_mut(cout).enumerate().for_each(|(o, row)| {
+            for n in 0..cout {
+                let mut acc = c.b[n];
+                for tap in 0..k {
+                    let p = (o * stride + tap) as isize - pad as isize;
+                    if p < 0 || p as usize >= t_in {
+                        continue;
+                    }
+                    let src = &x[p as usize * cin..(p as usize + 1) * cin];
+                    acc += c.w[(n * k + tap) * cin..(n * k + tap + 1) * cin].iter().zip(src).map(|(a, b)| a * b).sum::<f32>();
                 }
-                let row = &x[p as usize * cin..(p as usize + 1) * cin];
-                acc += c.w[(n * k + tap) * cin..(n * k + tap + 1) * cin].iter().zip(row).map(|(a, b)| a * b).sum::<f32>();
+                row[n] = acc;
             }
-            y[o * cout + n] = acc;
+        });
+    } else {
+        for o in 0..t_out {
+            for n in 0..cout {
+                let mut acc = c.b[n];
+                for tap in 0..k {
+                    let p = (o * stride + tap) as isize - pad as isize;
+                    if p < 0 || p as usize >= t_in {
+                        continue;
+                    }
+                    let row = &x[p as usize * cin..(p as usize + 1) * cin];
+                    acc += c.w[(n * k + tap) * cin..(n * k + tap + 1) * cin].iter().zip(row).map(|(a, b)| a * b).sum::<f32>();
+                }
+                y[o * cout + n] = acc;
+            }
         }
     }
     y
@@ -73,6 +94,8 @@ pub fn padded_conv(x: &[f32], t_in: usize, cin: usize, c: &Conv, cout: usize, k:
 pub struct HostSpeech {
     pub plan: SpeechPlan,
     pub convs: Vec<Conv>,
+    pub dft: Vec<f32>,
+    pub bank: Vec<f32>,
 }
 
 impl HostSpeech {
@@ -86,7 +109,9 @@ impl HostSpeech {
                 convs.push(Conv { w: crate::codec::host::taps_major(&w, *cout, *cin, *k), b });
             }
         }
-        Ok(HostSpeech { plan, convs })
+        let dft = plan.mel.dft_table();
+        let bank = plan.mel.mel_bank();
+        Ok(HostSpeech { plan, convs, dft, bank })
     }
 
     pub fn open(dir: &std::path::Path) -> Result<HostSpeech> {
@@ -122,21 +147,22 @@ pub struct HostEncoder {
     pub spec: crate::denoiser::DenoiserSpec,
     pub plan: crate::plan::Plan,
     pub rows: usize,
+    host: crate::denoiser_host::HostDenoiser,
 }
 
 impl HostEncoder {
-    pub fn new(config: &serde_json::Value) -> Result<HostEncoder> {
+    pub fn new(config: &serde_json::Value, ck: &crate::weights::Checkpoint) -> Result<HostEncoder> {
         let (graph, spec) = super::graph::encoder(config)?;
         let plan = graph.plan()?;
         crate::denoiser::validate(&graph, &spec, &plan)?;
         let rows = spec.size("positions")?;
-        Ok(HostEncoder { graph, spec, plan, rows })
+        let host = crate::denoiser_host::HostDenoiser::load(graph.clone(), spec.clone(), plan.clone(), ck, false)?;
+        Ok(HostEncoder { graph, spec, plan, rows, host })
     }
 
-    pub fn encode(&self, ck: &crate::weights::Checkpoint, stem: &[f32]) -> Result<Vec<f32>> {
-        let host = crate::denoiser_host::HostDenoiser::load(&self.graph, &self.spec, &self.plan, ck, false)?;
+    pub fn encode(&self, stem: &[f32]) -> Result<Vec<f32>> {
         ensure!(stem.len() == self.rows * self.spec.hidden(), "{} stem values, the encoder reads {} rows of {}", stem.len(), self.rows, self.spec.hidden());
         let x = crate::denoiser_host::Inputs { latent: &[], text: &[], timestep: 0.0, ids: &[], image: self.rows, text_rows: 0, patch_h: 0, patch_w: 0, frames: 0 };
-        host.run(&x, &[("stem", stem.to_vec())], "states", &mut Default::default())
+        self.host.run(&x, &[("stem", stem.to_vec())], "states", &mut Default::default())
     }
 }

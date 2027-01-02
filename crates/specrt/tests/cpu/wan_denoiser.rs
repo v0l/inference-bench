@@ -34,7 +34,7 @@ fn host_velocity(bf16: bool, i: usize, text: &str, plan: &specrt::plan::Plan) ->
     let graph = DenoiserGraph::for_pipeline(&fixture()).unwrap();
     let spec = DenoiserSpec::from_pipeline(&fixture()).unwrap();
     let ck = Checkpoint::open(&fixture().join("transformer")).unwrap();
-    let host = HostDenoiser::load(graph, &spec, plan, &ck, bf16).unwrap();
+    let host = HostDenoiser::load(graph.clone(), spec, plan.clone(), &ck, bf16).unwrap();
     let ids = video_ids(3, 4, 4);
     let latent = if bf16 { step_input_of("bf16.", i) } else { step_input(i) };
     let text = floats(text);

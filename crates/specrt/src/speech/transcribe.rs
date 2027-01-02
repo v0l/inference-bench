@@ -22,17 +22,16 @@ pub struct HostEngine {
     pub speech: HostSpeech,
     pub encoder: HostEncoder,
     pub decoder: HostDecoder,
-    ck: crate::weights::Checkpoint,
 }
 
 impl HostEngine {
     pub fn open(dir: &Path, bf16: bool) -> Result<HostEngine> {
         let speech = HostSpeech::open(dir)?;
         let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
-        let encoder = HostEncoder::new(&config)?;
         let decoder = HostDecoder::open(dir, bf16)?;
         let ck = crate::weights::Checkpoint::open(dir)?;
-        Ok(HostEngine { speech, encoder, decoder, ck })
+        let encoder = HostEncoder::new(&config, &ck)?;
+        Ok(HostEngine { speech, encoder, decoder })
     }
 }
 
@@ -40,9 +39,16 @@ impl Engine for HostEngine {
     type States = Vec<f32>;
     type Seq = Sequence;
 
+    fn log_mel(&self, plan: &SpeechPlan, pcm: &[f32]) -> Result<Vec<f32>> {
+        let mut p = plan.clone();
+        p.mel.samples = pcm.len().max(plan.mel.samples);
+        p.mel.frames = p.mel.samples / p.mel.hop;
+        super::host::log_mel_with(&self.speech.dft, &self.speech.bank, &p, pcm)
+    }
+
     fn encode(&self, window: &[f32]) -> Result<Vec<f32>> {
         let stem = self.speech.stem(window)?;
-        self.encoder.encode(&self.ck, &stem)
+        self.encoder.encode(&stem)
     }
 
     fn start(&self, states: &Vec<f32>) -> Result<Sequence> {

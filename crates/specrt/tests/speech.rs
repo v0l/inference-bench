@@ -37,6 +37,21 @@ fn host_speech_threads_are_the_cpus_nothing_else_is_running_on() {
     }
 }
 
+#[test]
+fn host_speech_pool_uses_every_cpu() {
+    let pool = specrt::hostcpu::pool_with(8).unwrap();
+    let seen: std::sync::Mutex<std::collections::BTreeSet<usize>> = std::sync::Mutex::new(Default::default());
+    pool.install(|| {
+        use rayon::prelude::*;
+        (0..64).into_par_iter().for_each(|_| {
+            if let Some(i) = rayon::current_thread_index() {
+                seen.lock().unwrap().insert(i);
+            }
+        });
+    });
+    assert!(seen.lock().unwrap().len() > 1, "the pool ran on a single thread");
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
@@ -637,11 +652,11 @@ fn the_mel_bank_equals_transformers_filters() {
 
 fn encoder_states() -> Vec<f32> {
     let host = specrt::speech::HostSpeech::open(&tiny()).unwrap();
-    let enc = specrt::speech::host::HostEncoder::new(&json(&tiny().join("config.json"))).unwrap();
     let ck = specrt::weights::Checkpoint::open(&tiny()).unwrap();
+    let enc = specrt::speech::host::HostEncoder::new(&json(&tiny().join("config.json")), &ck).unwrap();
     let (pcm, _) = reference("audio.full");
     let (_, stem) = host.run(&pcm).unwrap();
-    enc.encode(&ck, &stem).unwrap()
+    enc.encode(&stem).unwrap()
 }
 
 fn greedy_tokens(dec: &specrt::speech::decoder::HostDecoder, states: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
@@ -742,11 +757,11 @@ fn the_cross_kv_state_is_declared_in_the_spec_and_needs_its_window() {
 fn the_host_encoder_graph_matches_transformers() {
     let host = specrt::speech::HostSpeech::open(&tiny()).unwrap();
     let config = json(&tiny().join("config.json"));
-    let enc = specrt::speech::host::HostEncoder::new(&config).unwrap();
     let ck = specrt::weights::Checkpoint::open(&tiny()).unwrap();
+    let enc = specrt::speech::host::HostEncoder::new(&config, &ck).unwrap();
     let (mel, _) = reference("mel.full");
     let stem = host.stem(&frames_major(&mel, host.plan.mel.bins, host.plan.mel.frames)).unwrap();
-    let states = enc.encode(&ck, &stem).unwrap();
+    let states = enc.encode(&stem).unwrap();
     let (want, _) = reference("encoder.out");
     let err = max_rel(&states, &want);
     println!("host encoder.out: max rel {err:.2e}");
