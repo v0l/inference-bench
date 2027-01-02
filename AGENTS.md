@@ -16,6 +16,7 @@ cargo test -p inference-bench-specrt
 - A GPU check named in your brief is not optional because the user's app is serving. If GPU1 shows at least 2000 MiB free, run it as `~/.agents/bin/gpu-run 1 --min-free 2000 -- <cmd>` (compile with `--no-run` first, lock only around the binary). Skip it only when GPU1 has less free than that, and then report the free figure you read.
 - Put every GPU run under the per-GPU lock: `~/.agents/bin/gpu-run 1 -- <cmd>` (see the GPUs section). Scripts under `crates/specrt/scripts` expect to be started that way and exit with a hint when `CUDA_VISIBLE_DEVICES` is unset.
 - Everything configurable lives in the model spec TOML or the server config. Env vars are deprecated dev overrides.
+- A `.kir` file is to kir what a `.cu` file is to nvcc: it holds the compute code (loops, loads and stores, shared memory, sync, reductions, tiling), and the compiler in `crates/kir` and `crates/kirlang` turns it into kernels for each target. New compute goes in a `.kir` file. Do not add kernel bodies as Rust strings, `.cu`, `.wgsl` or `.metal` files, or a new `family` whose body lives in Rust; when kirlang cannot say something, extend kirlang and kir generically. The Rust bodies that exist today are being moved out (#4723).
 - No code comments. Commit subjects are short, no trailers.
 
 ## Docs
