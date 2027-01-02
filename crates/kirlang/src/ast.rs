@@ -524,6 +524,9 @@ impl fmt::Display for Module {
             }
             let extent = if k.shape == Shape::Nest { axes_text(&k.axes, &|n| n.to_string()) } else { k.extent.to_string() };
             writeln!(f, "kernel {} over {} per {} threads {} {{", k.name.text, extent, k.shape.word(), k.threads)?;
+            if let Some(a) = &k.act {
+                writeln!(f, "    act {};", a.text)?;
+            }
             for item in &k.items {
                 match item {
                     Item::Param { name, ty, role, mode } => writeln!(f, "    param {}: {ty} {} {};", name.text, role.word(), mode.word())?,

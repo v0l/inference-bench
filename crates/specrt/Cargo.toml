@@ -37,7 +37,7 @@ cudarc = { version = "0.19.10", default-features = false, features = ["std", "dr
 dirs.workspace = true
 memmap2 = "0.9"
 libc = "0.2"
-prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
+rten-onnx = "0.28"
 rayon = "1"
 safetensors = "0.7"
 serde.workspace = true

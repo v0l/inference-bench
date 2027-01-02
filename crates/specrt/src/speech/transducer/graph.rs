@@ -1,4 +1,4 @@
-use crate::nest_program::{Blocks, Program, bind};
+use crate::nest_program::{Numbers, Tables};
 use crate::vae::expr::{self, Env, Value};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -9,12 +9,10 @@ use std::collections::BTreeMap;
 pub struct TransducerSpec {
     pub name: String,
     pub rate: usize,
-    pub symbols: Vec<(String, String)>,
     pub greedy: GreedyRules,
     pub vad: VadRules,
     pub segment: SegmentRules,
     pub text: TextRules,
-    pub blocks: Blocks,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,7 +70,9 @@ pub struct Language {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransducerPlan {
     pub spec: TransducerSpec,
-    pub env: Env,
+    pub family: String,
+    pub numbers: Numbers,
+    pub tables: Tables,
     pub languages: Vec<Language>,
     pub vocab: usize,
     pub shared: usize,
@@ -94,10 +94,6 @@ impl TransducerPlan {
 
     pub fn frame_seconds(&self) -> f64 {
         self.spec.segment.frame as f64 / self.spec.rate as f64
-    }
-
-    pub fn program(&self, block: &str, has: &dyn Fn(&str) -> bool) -> Result<Program> {
-        self.spec.blocks.program(block, &self.env, has)
     }
 }
 
@@ -146,11 +142,11 @@ fn languages(config: &serde_json::Value, count: usize) -> Result<Vec<Language>> 
 pub fn plan(config: &serde_json::Value) -> Result<TransducerPlan> {
     ensure!(claims(config), "the config names no transducer format and architecture");
     let registry = crate::family::active();
-    let spec = registry
+    let (family, spec) = registry
         .for_values(config)
-        .and_then(|f| f.transducer.clone())
+        .and_then(|f| Some((f.name.clone(), f.transducer.clone()?)))
         .with_context(|| format!("speech transducer {} in format {} is not supported", config["architecture"].as_str().unwrap_or(""), config["format"].as_str().unwrap_or("")))?;
-    let env = bind(&spec.symbols, &runtime_env(config)?)?;
+    let env = runtime_env(config)?;
     let count = |k: &str| expr::count(k, &env);
     let languages = languages(config, count("n_langs")?)?;
     ensure!(!languages.is_empty(), "the config names no languages");
@@ -158,5 +154,7 @@ pub fn plan(config: &serde_json::Value) -> Result<TransducerPlan> {
     ensure!(shared + languages.len() * block <= vocab, "{} languages of {block} tokens after {shared} shared ones do not fit a vocab of {vocab}", languages.len());
     let context = count("context")?;
     ensure!(context > 0, "the decoder reads no tokens");
-    Ok(TransducerPlan { languages, vocab, shared, block, context, blank: count("blank")? as u32, env, spec })
+    let numbers = env.iter().filter_map(|(k, v)| if let Value::Num(n) = v { Some((k.clone(), *n)) } else { None }).collect();
+    let tables = env.iter().filter_map(|(k, v)| if let Value::List(l) = v { Some((k.clone(), l.clone())) } else { None }).collect();
+    Ok(TransducerPlan { languages, vocab, shared, block, context, blank: count("blank")? as u32, numbers, tables, family, spec })
 }

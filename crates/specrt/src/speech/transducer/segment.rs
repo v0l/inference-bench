@@ -162,7 +162,7 @@ impl Recognizer {
         let model = Transducer::open(dir)?;
         let detector = vad::find(dir, &model.plan.spec.vad.file)?;
         tracing::info!(model = %dir.display(), detector = %detector.display(), languages = model.plan.languages.len(), "speech transducer loaded");
-        Ok(Recognizer { vad: Vad::open(&detector, &model.plan)?, model })
+        Ok(Recognizer { vad: Vad::open(&detector, &model)?, model })
     }
 
     pub fn voiced(&self, pcm: &[f32]) -> Result<Vec<bool>> {

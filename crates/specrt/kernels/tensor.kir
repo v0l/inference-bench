@@ -104,6 +104,12 @@ block downsample(x: f32[t, c], w: weights, y: f32[s, d]) {
     downsample_mix(x, mix) -> y;
 }
 
+kernel last_entry over i < 1 per nest threads 256 {
+    param x: f32 activation read;
+    param y: f32 activation write;
+    y[i] = x[dim(x, 0) - 1];
+}
+
 kernel take_row over c < dim(x, 1) per nest threads 256 {
     param x: f32 activation read;
     param y: f32 activation write;

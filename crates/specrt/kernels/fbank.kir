@@ -79,7 +79,7 @@ kernel fbank_log over i < dim(power, 0), b < dim(bank, 0) per nest threads 256 {
     y[i, b] = log(max(sum(k < dim(bank, 1): power[i, k] * bank[b, k]), 0.00000011920929));
 }
 
-block kaldi_fbank(pcm: f32[n], rate: f32, hop: i32, length: i32, n_fft: i32, bins: i32, fmin: f32, fmax: f32, emphasis: f32, power: f32) {
+block kaldi_fbank(pcm: f32[n], rate: f32, hop: i32, length: i32, n_fft: i32, bins: i32, fmin: f32, fmax: f32, emphasis: f32, power: f32, fbank: f32[i, b]) {
     buffer frame: f32[(n + hop / 2) / hop, length];
     buffer mean: f32[dim(frame, 0)];
     buffer cosine: f32[n_fft / 2, length];
@@ -87,7 +87,6 @@ block kaldi_fbank(pcm: f32[n], rate: f32, hop: i32, length: i32, n_fft: i32, bin
     buffer re: f32[dim(frame, 0), n_fft / 2];
     buffer im: f32[dim(frame, 0), n_fft / 2];
     buffer bank: f32[bins, n_fft / 2];
-    buffer fbank: f32[dim(frame, 0), bins];
     fbank_frames(pcm, hop, length) -> frame;
     fbank_mean(frame) -> mean;
     fbank_centre(frame, mean) -> frame;

@@ -307,8 +307,8 @@ impl<M: Machine> Runner<'_, M> {
 
     fn enter(&mut self, b: &Block, f: &mut Frame<M::Buffer>) -> R<()> {
         for (name, kind) in &b.params {
-            let (Kind::Buffer(axes), Some(Value::Buffer(Some(v), _))) = (kind, f.get(&name.text)) else { continue };
-            let dims = self.machine.dims(v);
+            let (Kind::Buffer(axes), Some(Value::Buffer(v, declared))) = (kind, f.get(&name.text)) else { continue };
+            let Some(dims) = v.as_ref().map(|v| self.machine.dims(v)).or_else(|| declared.clone()) else { continue };
             if dims.len() != axes.len() {
                 return Err(Diagnostic::new(name.span, format!("{} is {dims:?}, it is declared with {} axes", name.text, axes.len())));
             }

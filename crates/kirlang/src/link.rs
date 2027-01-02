@@ -69,6 +69,7 @@ impl Linker<'_> {
 
     fn file(&mut self, path: &str, text: &str) -> Result<(), String> {
         self.open.push(path.to_string());
+        let text = crate::convert::split(text).map_or(text, |s| s.0);
         let lines = text.split('\n').count() as u32;
         let end = Span { line: lines, col: text.rsplit('\n').next().map_or(0, |l| l.chars().count()) as u32 + 1 };
         let mut m = lex::tokens(text).and_then(|t| parse::Parser::new(t, end).module()).map_err(|d| format!("{path}:{d}"))?;

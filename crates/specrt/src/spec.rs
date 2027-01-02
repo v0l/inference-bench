@@ -24,7 +24,7 @@ pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>> {
 pub const TOML_SPECS_ACCEPTED: bool = true;
 
 pub fn is_kir_text(text: &str) -> bool {
-    kir::module::is_module(text) || kir::module::is_native_kernel(text)
+    kirlang::convert::split(text).is_some() || kir::module::is_module(text) || kir::module::is_native_kernel(text)
 }
 
 #[derive(Clone, Debug, PartialEq)]

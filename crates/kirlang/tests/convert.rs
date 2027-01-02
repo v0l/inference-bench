@@ -31,6 +31,7 @@ fn every_module_file_loads_and_prints_back_to_itself() {
         let table: toml::Table = toml::from_str(&toml).unwrap();
         assert!(table.contains_key("name"), "{}", path.display());
         let back = convert(&toml).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let text = kirlang::convert::split(&text).map_or(text.as_str(), |s| s.1);
         assert_eq!(back, text, "{}", path.display());
     }
 }

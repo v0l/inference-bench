@@ -550,8 +550,15 @@ impl Parser {
             }
             Some((Tok::Ident(_), _)) => {
                 let mut name = self.ident()?;
-                while matches!(self.toks.get(self.at), Some((Tok::Sym("."), _))) {
-                    self.at += 1;
+                loop {
+                    let next = |n: usize| self.toks.get(self.at + n).map(|t| &t.0);
+                    if let (Some(Tok::Sym("[")), Some(Tok::Number(i)), Some(Tok::Sym("]")), Some(Tok::Sym("."))) = (next(0), next(1), next(2), next(3)) {
+                        name.text = format!("{}.{i}", name.text);
+                        self.at += 3;
+                    }
+                    if !self.sym(".") {
+                        break;
+                    }
                     name.text = format!("{}.{}", name.text, self.ident()?.text);
                 }
                 if self.sym("(") {

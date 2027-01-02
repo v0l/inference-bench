@@ -18,11 +18,18 @@ fn with_kind(mut table: toml::Table) -> toml::Table {
     table
 }
 
+pub fn split(text: &str) -> Option<(&str, &str)> {
+    let at = text.match_indices("\nfamily ").map(|m| m.0 + 1).next()?;
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//"))?;
+    ["import ", "fn ", "kernel ", "block "].iter().any(|k| first.starts_with(k)).then(|| text.split_at(at))
+}
+
 pub fn normalize(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
-    if module::is_native_kernel(text) || module::is_module(text) { to_toml(text).map(Into::into) } else { Ok(text.into()) }
+    if split(text).is_some() || module::is_native_kernel(text) || module::is_module(text) { to_toml(text).map(Into::into) } else { Ok(text.into()) }
 }
 
 pub fn to_toml(src: &str) -> Result<String, String> {
+    let src = split(src).map_or(src, |s| s.1);
     if module::is_native_kernel(src) {
         let m = crate::parse(src).map_err(|e| e.to_string())?;
         let texts = crate::toml(&m).map_err(|e| e.to_string())?;

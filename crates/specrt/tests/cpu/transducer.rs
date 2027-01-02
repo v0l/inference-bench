@@ -128,17 +128,17 @@ fn a_checkpoint_without_its_speech_detector_says_what_is_missing() {
 #[ignore = "needs a CUDA GPU"]
 fn the_gpu_runs_the_zipformer_programs_to_the_same_numbers() {
     let m = Transducer::open(&TINY).unwrap();
-    let ctx = cudarc::driver::CudaContext::new(0).unwrap();
+    let (ctx, none) = (cudarc::driver::CudaContext::new(0).unwrap(), specrt::nest_program::Tables::new());
     let jit = specrt::jit::Jit::new(ctx.clone(), std::env::temp_dir().join("specrt-nest-jit")).unwrap();
-    let none = specrt::nest_program::Symbols::new();
-    let load = |p| specrt::nest_cuda::CudaProgram::load(&ctx.default_stream(), &jit, p, &m.weights).unwrap();
-    let pcm = kir::nest::Tensor::new(&[speech().len()], speech()).unwrap();
-    let features = load(&m.fbank).run(&[("pcm".to_string(), pcm)].into(), &none, "fbank").unwrap();
+    let gpu = specrt::nest_cuda::CudaProgram::load(&ctx.default_stream(), &jit, &m.program, &m.weights).unwrap();
+    let pcm = specrt::nest_program::tensor(&[speech().len()], speech()).unwrap();
+    let made = gpu.run(&m.program, "front", &[("pcm".to_string(), pcm)].into(), &m.plan.numbers, &none).unwrap();
+    let features = std::sync::Arc::new(gpu.read(&made["fbank"]).unwrap());
     close("gpu fbank", &features.v, &m.features(&speech()).unwrap().v, 2e-3);
-    let encode = load(&m.encode);
     for language in [0, 2] {
-        let (inputs, symbols) = m.encoder_inputs(features.clone(), language).unwrap();
-        let got = encode.run(&inputs, &symbols, "encoded").unwrap();
+        let (inputs, symbols) = m.encoder_inputs(features.clone(), language);
+        let made = gpu.run(&m.program, "encode", &inputs, &symbols, &m.plan.tables).unwrap();
+        let got = gpu.read(&made["encoded"]).unwrap();
         close("gpu encoder", &got.v, &m.encoded(features.clone(), language).unwrap()["encoded"].v, 1e-3);
     }
 }
