@@ -10,7 +10,6 @@ pub mod gemv;
 pub mod interp;
 pub mod lift;
 pub mod pass;
-pub mod typed;
 pub mod value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

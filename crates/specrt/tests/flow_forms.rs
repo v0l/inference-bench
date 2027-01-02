@@ -1,6 +1,6 @@
 use cudarc::driver::{CudaContext, CudaSlice, DevicePtr, LaunchConfig, PushKernelArg};
 use kir::ir::Form;
-use kir::ir::typed::{Cells, Launch, run};
+use kir::ir::interp::{Launch, Memory, run_typed};
 use kir::ir::value::V;
 use kir::{Body, Kernel, Role, Target};
 use specrt::flow_kernels::{DRAFT, kernels};
@@ -117,13 +117,7 @@ fn cases() -> Vec<Case> {
             grid: [1, 1, 1],
             want: vec![("y", x.chunks(50).flat_map(prefix).collect())],
         },
-        Case {
-            name: "a prefix sum of values that round",
-            src: "scan sum(i < 200 per thread: x[i] / 3.0 + 1000000.0 * f32(i % 2)) -> y[i];",
-            args: given(200),
-            grid: [1, 1, 1],
-            want: Vec::new(),
-        },
+        Case { name: "a prefix sum of values that round", src: "scan sum(i < 200 per thread: x[i] / 3.0 + 1000000.0 * f32(i % 2)) -> y[i];", args: given(200), grid: [1, 1, 1], want: Vec::new() },
         Case {
             name: "shared arrays, a barrier and a neighbour read",
             src: "shared s: f32[2, 64]; for t < 128 per thread { s[t / 64, t % 64] = x[t]; } barrier; for t < 128 per thread { y[t] = s[1 - t / 64, 63 - t % 64]; }",
@@ -215,10 +209,10 @@ fn build(src: &str) -> Kernel {
     kirlang::lower(&module, &Target::sm_120(), &kirlang::Shape::new()).unwrap_or_else(|e| panic!("{src}\n{e}")).remove(0)
 }
 
-fn on_cpu(k: &Kernel, args: &[(&str, Vec<f64>)], grid: [i64; 3], threads: Option<u32>) -> Cells {
+fn on_cpu(k: &Kernel, args: &[(&str, Vec<f64>)], grid: [i64; 3], threads: Option<u32>) -> Memory {
     let Body::Ir(ir) = &k.body else { panic!("{} is not made of statements", k.name) };
-    let mut mem: Cells = args.iter().map(|(n, v)| (n.to_string(), v.clone())).collect();
-    run(ir, &mut mem, Launch { grid, threads }).unwrap_or_else(|e| panic!("{e}"));
+    let mut mem: Memory = args.iter().map(|(n, v)| (n.to_string(), v.clone())).collect();
+    run_typed(ir, &mut mem, Launch { grid, threads }).unwrap_or_else(|e| panic!("{e}"));
     mem
 }
 
@@ -272,7 +266,7 @@ fn cells(form: Form, b: &[u8]) -> Vec<f64> {
         .collect()
 }
 
-fn on_gpu(ctx: &std::sync::Arc<CudaContext>, k: &Kernel, args: &[(&str, Vec<f64>)], grid: [i64; 3], threads: Option<u32>) -> Cells {
+fn on_gpu(ctx: &std::sync::Arc<CudaContext>, k: &Kernel, args: &[(&str, Vec<f64>)], grid: [i64; 3], threads: Option<u32>) -> Memory {
     let source = specrt::flow_kernels::source(std::slice::from_ref(k)).unwrap();
     let f = specrt::jit::load_uncached(ctx, &source).unwrap_or_else(|e| panic!("{}: {e:#}", source.as_str())).load_function(k.name).unwrap();
     let s = ctx.default_stream();

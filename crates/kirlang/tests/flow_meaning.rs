@@ -1,4 +1,4 @@
-use kir::ir::typed::{Cells, Launch, run};
+use kir::ir::interp::{Launch, Memory, run_typed};
 use kir::{Body, Kernel, Target};
 use kirlang::{Shape, parse};
 
@@ -8,7 +8,9 @@ fn build(src: &str) -> Result<Kernel, String> {
 }
 
 fn kernel(threads: &str, pre: &str, body: &str) -> String {
-    format!("{pre}\nkernel k per block threads {threads} {{ param x: f32[_] activation read; param n: i32[_] activation read; param y: f32[_] activation write; param h: u32[_] activation write; {body} }}")
+    format!(
+        "{pre}\nkernel k per block threads {threads} {{ param x: f32[_] activation read; param n: i32[_] activation read; param y: f32[_] activation write; param h: u32[_] activation write; {body} }}"
+    )
 }
 
 fn made(threads: &str, pre: &str, body: &str) -> Kernel {
@@ -16,10 +18,10 @@ fn made(threads: &str, pre: &str, body: &str) -> Kernel {
     build(&src).unwrap_or_else(|e| panic!("{src}\n{e}"))
 }
 
-fn go(k: &Kernel, x: Vec<f64>, n: Vec<f64>, grid: i64) -> Cells {
+fn go(k: &Kernel, x: Vec<f64>, n: Vec<f64>, grid: i64) -> Memory {
     let Body::Ir(ir) = &k.body else { panic!("{k}") };
-    let mut mem: Cells = [("x", x), ("n", n), ("y", vec![0.0; 256]), ("h", vec![0.0; 8])].into_iter().map(|(n, v)| (n.to_string(), v)).collect();
-    run(ir, &mut mem, Launch { grid: [grid, 1, 1], threads: None }).unwrap_or_else(|e| panic!("{e}"));
+    let mut mem: Memory = [("x", x), ("n", n), ("y", vec![0.0; 256]), ("h", vec![0.0; 8])].into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+    run_typed(ir, &mut mem, Launch { grid: [grid, 1, 1], threads: None }).unwrap_or_else(|e| panic!("{e}"));
     mem
 }
 
