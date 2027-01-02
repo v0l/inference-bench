@@ -18,7 +18,6 @@ allow = [
   { file = "kir/src/cuda/gemm/prim.rs", value = "890", count = 1, kind = "e", source = "__CUDA_ARCH__ 890: fp8 mma exists from sm_89 (PTX ISA)" },
   { file = "kir/src/cuda/mod.rs", value = "900", count = 1, kind = "e", source = "__CUDA_ARCH__ 900: griddepcontrol exists from sm_90 (PTX ISA)" },
   { file = "kir/src/cuda/vision/prim.rs", value = "800", count = 1, kind = "e", source = "__CUDA_ARCH__ 800: mma.sync m16n8k16 exists from sm_80 (PTX ISA)" },
-  { file = "kir/src/expr.rs", value = "200", count = 1, kind = "e", source = "erf series term cap, converges far earlier at f64 precision" },
   { file = "kir/src/expr.rs", value = "448", count = 2, kind = "e", source = "largest finite e4m3 value (OCP FP8 spec)" },
   { file = "kir/src/gemm.rs", value = "16384", count = 1, kind = "d", source = "SKINNY_WIDE_MIN_ROWS: GEMM variant switch, tuned by the gemm select bench" },
   { file = "kir/src/gemm.rs", value = "256", count = 2, kind = "e", source = "F4A_TMA_MAX_BOX: TMA box dimension limit 256 (cuTensorMapEncodeTiled); FP8_HUGE_MIN_TOKENS is a gemm select tuning default" },
