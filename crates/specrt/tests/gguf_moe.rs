@@ -115,7 +115,7 @@ fn the_ggml_expert_module_compiles_with_nvrtc_without_a_device() {
     use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
     for file in FILES {
         let module = Module::generate(&spec(file, true), 256).unwrap();
-        let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string()], ..Default::default() };
+        let opts = CompileOptions { arch: Some("compute_120"), options: vec!["--std=c++17".to_string(), "--Ofast-compile=max".to_string()], ..Default::default() };
         let ptx = compile_ptx_with_opts(module.source.as_str(), opts).unwrap_or_else(|e| panic!("{file}: {e:?}")).to_src();
         for k in ["moe_up_gg", "moe_down_gg", "moe_group_up_gg", "moe_group_down_gg"] {
             assert!(ptx.contains(&format!(".entry {k}(")), "{file}: {k}");
