@@ -22,8 +22,27 @@ pub fn is_speech_config(config: &str) -> bool {
 }
 
 pub fn resolve_dir(model: &str) -> Option<PathBuf> {
+    if let Some(pack) = pack_source(model) {
+        return super::transducer::pack::materialize(&pack).ok();
+    }
     let config = crate::weights::find_in_snapshot(model, "config.json").ok()?;
     is_speech_config(&std::fs::read_to_string(&config).ok()?).then(|| config.parent().map(Path::to_path_buf)).flatten()
+}
+
+pub fn pack_source(model: &str) -> Option<PathBuf> {
+    let local = Path::new(model);
+    if super::transducer::pack::is_pack(local) && local.is_file() {
+        return Some(local.to_path_buf());
+    }
+    let snapshots = crate::weights::hub_dir().join(format!("models--{}", model.replace('/', "--"))).join("snapshots");
+    for entry in std::fs::read_dir(&snapshots).ok()?.flatten() {
+        let mut found = Vec::new();
+        let _ = crate::weights::collect_pack_files(&entry.path(), &mut found);
+        if let Some(pack) = found.into_iter().next() {
+            return Some(pack);
+        }
+    }
+    None
 }
 
 pub fn resample(pcm: &[f32], from: u32, to: u32) -> Vec<f32> {
@@ -98,7 +117,8 @@ pub struct Facts {
     pub window_seconds: f64,
 }
 
-pub fn facts(dir: &Path) -> Result<Facts> {
+pub fn facts(source: &Path) -> Result<Facts> {
+    let dir = if super::transducer::pack::is_pack(source) { super::transducer::pack::materialize(source)? } else { source.to_path_buf() };
     let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
     if let Some(plan) = transducer_plan(&text) {
         let plan = plan?;
@@ -113,8 +133,8 @@ pub fn facts(dir: &Path) -> Result<Facts> {
     }
     let spec = crate::spec::Spec::from_hf_config_speech(&text)?;
     let decode = spec.speech_decode.clone().with_context(|| format!("the {} family declares no [speech.decode] section", spec.name))?;
-    let rules = super::decode::Rules::open(dir, &decode)?;
-    let plan = super::graph::plan_dir(dir)?;
+    let rules = super::decode::Rules::open(&dir, &decode)?;
+    let plan = super::graph::plan_dir(&dir)?;
     let mut languages: Vec<String> = rules.languages.keys().map(|k| k.trim_start_matches("<|").trim_end_matches("|>").to_string()).collect();
     languages.sort();
     let tasks = match rules.multilingual {
@@ -349,7 +369,11 @@ impl Transcribe for TransducerService {
 }
 
 fn open_transducer(dir: &Path) -> Result<Option<Box<dyn Transcribe>>> {
-    let text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?;
+    let source = if super::transducer::pack::is_pack(dir) { Some(dir.to_path_buf()) } else { super::transducer::pack::pack_for(dir) };
+    let text = match &source {
+        Some(pack) => super::transducer::pack::config_of(pack)?.to_string(),
+        None => std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("{}/config.json", dir.display()))?,
+    };
     if transducer_plan(&text).is_none() {
         return Ok(None);
     }
@@ -443,13 +467,13 @@ impl Service {
     }
 
     pub fn load(dir: &Path, device: usize) -> Result<std::sync::Arc<Service>> {
-        let dir = dir.to_path_buf();
+        let dir = if super::transducer::pack::is_pack(dir) { super::transducer::pack::materialize(dir)? } else { dir.to_path_buf() };
         let sink = crate::progress::current();
         Service::spawn(move || crate::progress::with_sink(sink, || open(&dir, device)))
     }
 
     pub fn load_on_host(dir: &Path) -> Result<std::sync::Arc<Service>> {
-        let dir = dir.to_path_buf();
+        let dir = if super::transducer::pack::is_pack(dir) { super::transducer::pack::materialize(dir)? } else { dir.to_path_buf() };
         Service::spawn(move || open_host(&dir))
     }
 

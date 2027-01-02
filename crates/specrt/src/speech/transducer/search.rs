@@ -4,6 +4,7 @@ use crate::weights::Checkpoint;
 use anyhow::{Context, Result, ensure};
 use kir::nest::Tensor;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,12 +41,13 @@ fn one(state: &Tensors, name: &str) -> Result<f32> {
 }
 
 impl Transducer {
-    pub fn open(dir: &std::path::Path) -> Result<Transducer> {
+    pub fn open(source: &Path) -> Result<Transducer> {
+        let dir = if super::pack::is_pack(source) { super::pack::materialize(source)? } else { source.to_path_buf() };
         let plan = super::plan(&crate::speech::graph::read_json(&dir.join("config.json"))?)?;
         let pieces: Vec<String> = serde_json::from_value(crate::speech::graph::read_json(&dir.join(&plan.spec.text.vocab))?).context("the token list")?;
         ensure!(pieces.len() == plan.vocab, "{} token pieces for a vocab of {}", pieces.len(), plan.vocab);
         let program = Arc::new(Program::open(&format!("specs/family-{}.kir", plan.family))?);
-        let weights = checkpoint_tensors(&Checkpoint::open(dir)?)?;
+        let weights = checkpoint_tensors(&Checkpoint::open(&dir)?)?;
         let ids = (0..plan.languages.len()).map(|l| output_ids(&plan, &pieces, l)).collect::<Result<_>>()?;
         Ok(Transducer { pieces, weights, program, ids, plan })
     }

@@ -3354,6 +3354,18 @@ pub fn find_in_snapshot(repo: &str, file: &str) -> Result<PathBuf> {
     bail!("no {file} for {repo} under {}", snapshots.display())
 }
 
+pub fn collect_pack_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_pack_files(&path, out)?;
+        } else if crate::speech::transducer::pack::is_pack(&path) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn find_tokenizer_file(snapshot: &Path, file: &str) -> Option<PathBuf> {
     [snapshot.join(file), snapshot.join("tokenizer-compat").join(file)].into_iter().find(|p| p.exists())
 }

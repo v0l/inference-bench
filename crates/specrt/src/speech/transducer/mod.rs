@@ -1,4 +1,5 @@
 pub mod graph;
+pub mod pack;
 pub mod search;
 pub mod segment;
 pub mod vad;
