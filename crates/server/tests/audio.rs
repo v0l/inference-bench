@@ -265,6 +265,27 @@ fn audio_models_status_v1_models_and_capabilities_describe_the_transcription_mod
     rig.stop();
 }
 
+#[test]
+#[ignore = "needs TINYASR_PACK (models/en-ru-uk.tzf.gz) and silero_vad.onnx.gz beside it"]
+fn a_tzf_pack_transcribes_end_to_end_through_the_audio_endpoint() {
+    let pack = PathBuf::from(std::env::var("TINYASR_PACK").expect("TINYASR_PACK: models/en-ru-uk.tzf.gz"));
+    let factory = |max_ctx: Option<usize>| -> Result<Box<dyn Target>, BackendError> {
+        let host: inference_bench_core::native::SpeechLoader = Arc::new(|dir: &Path, _| Service::load_on_host(dir));
+        Ok(Box::new(inference_bench_core::native::Native::new(max_ctx).with_speech_loader(host)))
+    };
+    let rig = start_with(config(&format!("[[models]]\nid = 'en-ru-uk'\nmodel = {:?}\n", pack.display().to_string())), factory, Default::default());
+    let wav = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/zipformer-en-ru-uk/clip.wav")).unwrap();
+    let (ct, body) = form(&[("model", "en-ru-uk"), ("language", "en"), ("response_format", "verbose_json")], &wav);
+    let (code, body, _) = post(&rig, &ct, body, None, None);
+    assert_eq!(code, 200, "{body}");
+    let v = json(&body);
+    assert_eq!(v["text"].as_str(), Some("Mr. Quilter is the apostle."));
+    assert_eq!(v["language"].as_str(), Some("en"));
+    let models = json(&rig.get("/v1/audio/models", None).1);
+    assert!(models["data"].as_array().unwrap().iter().any(|m| m["id"] == "en-ru-uk"), "{models}");
+    rig.stop();
+}
+
 fn tiny_whisper() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../specrt/tests/fixtures/speech/tiny-whisper")
 }
