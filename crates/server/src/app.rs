@@ -826,7 +826,7 @@ fn chat_setup(state: &AppState, body: &Value, model: &str) -> Result<(Value, Out
     };
     let output = OutputMode {
         tool_parsing: tool_parser.is_some() && !tools.is_empty() && choice != "none",
-        reasoning: (state.config.reasoning_parser.is_some() || channel.is_some()) && vars["enable_thinking"] != json!(false),
+        reasoning: channel.is_some() || (state.config.reasoning_parser.is_some() && vars["enable_thinking"] != json!(false)),
         think_tags: state.config.reasoning_parser.as_deref() == Some("think_tags"),
         parser: tool_parser,
         channel,
@@ -1222,7 +1222,7 @@ pub fn cache_salt(headers: &HeaderMap, body_salt: &str, shared: bool) -> String 
 }
 
 pub(crate) async fn prepare(state: Arc<AppState>, body: Value, chat: bool, salt: String) -> Result<Prepared, ApiError> {
-    if chat && body["tools"].as_array().is_some_and(|t| !t.is_empty()) {
+    if chat {
         let cfg = state.manager.resolve(&state.manager.requested_model(body["model"].as_str())?)?;
         if !state.manager.is_loaded(&cfg.id) {
             state.manager.preload(&cfg).await?;

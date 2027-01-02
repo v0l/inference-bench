@@ -737,14 +737,19 @@ fn channel_named_parser_ids_select_the_right_spec() {
 }
 
 #[test]
-fn channel_parser_with_tools_off_keeps_the_text() {
+fn channel_parser_with_tools_off_keeps_reasoning_and_text() {
     let text = atem_turn();
     let mut p = OutputParser::new(&weather_tools(), false, false).for_parser(Some("muse_glimmer"), Some(&inference_bench_core::specrt_chat::ChannelSpec::atem()));
     p.feed(&text);
     p.finish();
     let parsed = p.result();
     assert!(parsed.tool_calls.is_empty());
-    assert!(parsed.content.as_deref().is_some_and(|c| c.contains("Need weather for Dallas.")), "{:?}", parsed);
+    assert_eq!(parsed.reasoning.as_deref(), Some("Need weather for Dallas."));
+    let content = parsed.content.as_deref().unwrap_or("");
+    assert!(content.contains("get_current_weather"), "{content}");
+    assert!(!content.contains("<\u{7c}start\u{7c}"), "{content}");
+    assert!(!content.contains("<\u{7c}message\u{7c}"), "{content}");
+    assert!(!content.contains("<\u{7c}eom\u{7c}"), "{content}");
 }
 
 fn atem_turn() -> String {

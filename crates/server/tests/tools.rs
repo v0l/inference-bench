@@ -228,6 +228,59 @@ fn glimmer_tool_call_streams_over_http() {
     rig.stop();
 }
 
+#[test]
+fn glimmer_plain_chat_without_tools_keeps_reasoning_and_content() {
+    let mut shape = glimmer_shape();
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::atem());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let v = ask(&rig, json!({}));
+    let m = &v["choices"][0]["message"];
+    assert_eq!(m["reasoning_content"].as_str(), Some("Need weather for Dallas."));
+    let content = m["content"].as_str().unwrap_or("");
+    assert!(content.contains("get_weather"), "{content}");
+    assert!(!content.contains("<\u{7c}"), "{content}");
+    assert!(m["tool_calls"].is_null());
+    rig.stop();
+}
+
+#[test]
+fn glimmer_plain_chat_without_tools_streams_clean() {
+    let mut shape = glimmer_shape();
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::atem());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let (_, body, _) = rig.post("/v1/chat/completions", None, json!({"model": "m", "stream": true, "messages": [{"role": "user", "content": "hi"}]}));
+    assert!(body.contains("Need weather for Dallas."), "{body}");
+    assert!(!body.contains("<\u{7c}start\u{7c}"), "{body}");
+    assert!(!body.contains("<\u{7c}message\u{7c}"), "{body}");
+    rig.stop();
+}
+
+#[test]
+fn harmony_plain_chat_without_tools_keeps_reasoning_and_content() {
+    let mut shape = Shape { pieces: vec!["<\u{7c}channel\u{7c}>analysis<\u{7c}message\u{7c}>User wants hi.<\u{7c}end\u{7c}><\u{7c}start\u{7c}>assistant<\u{7c}channel\u{7c}>final<\u{7c}message\u{7c}>Hello there<\u{7c}return\u{7c}>".to_string()], token_delay_ms: 0, ..Shape::default() };
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::harmony());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let v = ask(&rig, json!({}));
+    let m = &v["choices"][0]["message"];
+    assert_eq!(m["reasoning_content"].as_str(), Some("User wants hi."));
+    assert_eq!(m["content"].as_str(), Some("Hello there"));
+    assert!(m["tool_calls"].is_null());
+    rig.stop();
+}
+
+#[test]
+fn harmony_plain_chat_without_tools_streams_clean() {
+    let mut shape = Shape { pieces: vec!["<\u{7c}channel\u{7c}>analysis<\u{7c}message\u{7c}>User wants hi.<\u{7c}end\u{7c}><\u{7c}start\u{7c}>assistant<\u{7c}channel\u{7c}>final<\u{7c}message\u{7c}>Hello there<\u{7c}return\u{7c}>".to_string()], token_delay_ms: 0, ..Shape::default() };
+    shape.tools = inference_bench_core::specrt_chat::ToolFormat::Channel(inference_bench_core::specrt_chat::ChannelSpec::harmony());
+    let rig = start(config("[[models]]\nid='m'\n"), shape);
+    let (_, body, _) = rig.post("/v1/chat/completions", None, json!({"model": "m", "stream": true, "messages": [{"role": "user", "content": "hi"}]}));
+    assert!(body.contains("User wants hi."), "{body}");
+    assert!(body.contains("Hello there"), "{body}");
+    assert!(!body.contains("<\u{7c}channel\u{7c}"), "{body}");
+    assert!(!body.contains("<\u{7c}message\u{7c}"), "{body}");
+    rig.stop();
+}
+
 fn app_mode(thinking: inference_bench_core::specrt_chat::Thinking) -> inference_bench_server::config::ServerConfig {
     config("[[models]]\nid='m'\n").with_thinking(thinking)
 }

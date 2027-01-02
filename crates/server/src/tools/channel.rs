@@ -34,9 +34,7 @@ fn safe_len(spec: &ChannelSpec, buffer: &str) -> usize {
 
 impl OutputParser {
     pub fn channel(mut self, spec: ChannelSpec) -> Self {
-        if self.tool_parsing {
-            self.channel = Some((spec, Channel::Header));
-        }
+        self.channel = Some((spec, Channel::Header));
         self.state = State::Content;
         self
     }
@@ -89,7 +87,11 @@ impl OutputParser {
                         Some(n) => {
                             self.buffer.drain(..n);
                             if let Some(r) = recipient.filter(|r| !spec.reasoning.iter().any(|x| x == r) && !spec.content.iter().any(|x| x == r) && !spec.dropped.iter().any(|x| x == r)) {
-                                self.channel_call(spec.clone(), &r, &text, out);
+                                if self.tool_parsing {
+                                    self.channel_call(spec.clone(), &r, &text, out);
+                                } else {
+                                    self.push_content(text, out);
+                                }
                             }
                             self.channel = Some((spec.clone(), Channel::Header));
                         }
@@ -110,7 +112,11 @@ impl OutputParser {
             && !spec.content.iter().any(|x| x == &r)
             && !spec.dropped.iter().any(|x| x == &r)
         {
-            self.channel_call(spec, &r, &text, out);
+            if self.tool_parsing {
+                self.channel_call(spec, &r, &text, out);
+            } else {
+                self.push_content(text, out);
+            }
         }
         if let Some((spec, _)) = self.channel.clone() {
             self.channel = Some((spec, Channel::Header));
