@@ -124,7 +124,7 @@ fn decode_int(raw: &[u8], scales: &[f32], bits: u8, group: usize, row: usize, di
                 raw[i] as i8
             } else {
                 let b = raw[i / 2];
-                let nibble = if i % 2 == 0 { b & 15 } else { b >> 4 };
+                let nibble = if i.is_multiple_of(2) { b & 15 } else { b >> 4 };
                 nibble as i8 - 8
             };
             out.push(f32::from(code) * scales[r * (row / group) + c / group]);
