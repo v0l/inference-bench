@@ -13,6 +13,7 @@ pub struct HostDecoder {
     linear: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
     inputs: Vec<kir::Kernel>,
     pub bf16: bool,
+    act_expr: Option<(kir::expr::Expr, std::collections::BTreeMap<String, f64>)>,
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +36,30 @@ struct Rows<'a> {
     seqs: Vec<&'a mut Sequence>,
     tokens: Vec<Vec<u32>>,
     streams: BTreeMap<String, Vec<f32>>,
+}
+
+fn linear_into(w: &[f32], bias: &[f32], n: usize, k: usize, x: &[f32], rows: usize, y: &mut [f32]) -> Result<()> {
+    ensure!(x.len() == rows * k, "{} inputs for {rows} rows of {k}", w.len());
+    ensure!(y.len() == rows * n, "{rows} rows of {n} outputs expected");
+    if rows == 1 && rayon::current_thread_index().is_some() {
+        y.par_iter_mut().enumerate().for_each(|(o, v)| {
+            let mut acc = bias.get(o).copied().unwrap_or(0.0);
+            for (xi, wi) in x.iter().zip(&w[o * k..(o + 1) * k]) {
+                acc += xi * wi;
+            }
+            *v = acc;
+        });
+        return Ok(());
+    }
+    crate::hostcpu::gemm_t(x, rows, k, w, n, y);
+    if !bias.is_empty() {
+        for row in y.chunks_mut(n) {
+            for (v, b) in row.iter_mut().zip(bias) {
+                *v += b;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn bf16_round(v: f32) -> f32 {
@@ -86,7 +111,8 @@ impl HostDecoder {
             weights.insert(n, v);
         }
         let inputs = crate::codegen::input_kernels(&spec, &kir::Target::sm_120())?;
-        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16 })
+        let act_expr = spec.mlp.mapped.as_ref().map(|m| kir::expr::Expr::parse(&m.expr).map_err(anyhow::Error::msg).map(|e| (e, m.params.clone()))).transpose()?;
+        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16, act_expr })
     }
 
     fn w(&self, name: &str) -> Result<&[f32]> {
@@ -212,6 +238,16 @@ impl HostDecoder {
         Ok(built)
     }
 
+    fn linear_into(&self, weight: Weight, layer: Option<usize>, x: &[f32], rows: usize, y: &mut [f32]) -> Result<()> {
+        let guard = self.linear.lock().unwrap();
+        if let Some(v) = guard.get(&(weight.name(), layer)) {
+            return linear_into(&v.0, &v.1, v.2, v.3, x, rows, y);
+        }
+        drop(guard);
+        let (w, bias, n, k) = self.linear_weights(weight, layer)?;
+        linear_into(&w, &bias, n, k, x, rows, y)
+    }
+
     fn build_linear(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
         let s = crate::gemm::linear_shape(&self.spec, weight.name());
         let names = weight.tensors(&self.spec);
@@ -243,16 +279,22 @@ impl HostDecoder {
     }
 
     fn linear(&self, weight: Weight, layer: Option<usize>, x: &[f32], rows: usize) -> Result<Vec<f32>> {
-        let (w, bias, n, k) = self.linear_weights(weight, layer)?;
-        ensure!(x.len() == rows * k, "{}: {} inputs for {rows} rows of {k}", weight.name(), x.len());
-        Ok(crate::speech::host::matmul(x, rows, k, &w, n, Some(&bias)))
+        let mut y = vec![0f32; 0];
+        let (n, _k) = self.linear_shape(weight)?;
+        y.resize(rows * n, 0.0);
+        self.linear_into(weight, layer, x, rows, &mut y)?;
+        Ok(y)
+    }
+
+    fn linear_shape(&self, weight: Weight) -> Result<(usize, usize)> {
+        let s = crate::gemm::linear_shape(&self.spec, weight.name());
+        Ok((s.n, s.k))
     }
 
     fn act(&self, v: &mut [f32]) -> Result<()> {
-        let m = self.spec.mlp.mapped.as_ref().context("the host decoder runs a mapped (non gated) mlp")?;
-        let e = kir::expr::Expr::parse(&m.expr).map_err(anyhow::Error::msg)?;
+        let (e, params) = self.act_expr.as_ref().context("the host decoder runs a mapped (non gated) mlp")?;
         for x in v.iter_mut() {
-            let env = |n: &str| if n == "x" { Some(f64::from(*x)) } else { m.params.get(n).copied() };
+            let env = |n: &str| if n == "x" { Some(f64::from(*x)) } else { params.get(n).copied() };
             *x = e.eval(&env).context("the mapped activation does not evaluate on the host")? as f32;
         }
         Ok(())

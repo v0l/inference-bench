@@ -754,8 +754,7 @@ fn the_cross_kv_state_is_declared_in_the_spec_and_needs_its_window() {
 }
 
 #[test]
-#[ignore = "release microbench: cross attention at whisper-base shape against a scalar reference"]
-fn cross_attention_at_whisper_base_shape_matches_scalar_and_is_fast() {
+fn cross_attention_at_1500_rows_matches_the_scalar_reference() {
     let dec = specrt::speech::decoder::HostDecoder::open(&tiny(), false).unwrap();
     let qd = dec.spec.q_dim();
     let (heads, hd) = (dec.spec.attention.heads, dec.spec.attention.head_dim);
@@ -782,18 +781,6 @@ fn cross_attention_at_whisper_base_shape_matches_scalar_and_is_fast() {
     let got = pool.install(|| dec.attend_cross(&seq, 0, &q).unwrap());
     let err = max_abs(&got, &want);
     assert!(err < 1e-4, "cross attention at {rows} rows differs from the scalar reference by {err}");
-    let reps = 200;
-    let t = std::time::Instant::now();
-    let sum = pool.install(|| {
-        let mut s = 0.0f32;
-        for _ in 0..reps {
-            s += dec.attend_cross(&seq, 0, &q).unwrap()[0];
-        }
-        s
-    });
-    assert!(sum.is_finite());
-    let per = t.elapsed().as_secs_f64() / reps as f64;
-    println!("cross attend at {rows} rows x {heads} heads: {per:.6} s per call");
 }
 
 #[test]
