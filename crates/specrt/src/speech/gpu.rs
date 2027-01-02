@@ -126,9 +126,9 @@ impl GpuEngine {
         let host = HostSpeech::open(dir)?;
         let speech = CudaSpeech::load(stream, jit, &host)?;
         let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
-        let encoder = HostEncoder::new(&config)?;
         let decoder = HostDecoder::open(dir, false)?;
         let ck = crate::weights::Checkpoint::open(dir)?;
+        let encoder = HostEncoder::new(&config, &ck)?;
         let target = crate::codegen::cuda_target(stream.context())?;
         let mut weight_bytes = 0usize;
         let mut up = |v: &[f32]| -> Result<CudaSlice<f32>> {

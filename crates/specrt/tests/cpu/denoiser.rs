@@ -52,7 +52,7 @@ fn run_host(bf16: bool, step: usize, plan: &specrt::plan::Plan) -> (Vec<f32>, Tr
     let graph = DenoiserGraph::embedded();
     let spec = spec();
     let ck = Checkpoint::open(&fixture().join("transformer")).unwrap();
-    let host = HostDenoiser::load(graph, &spec, plan, &ck, bf16).unwrap();
+    let host = HostDenoiser::load(graph.clone(), spec.clone(), plan.clone(), &ck, bf16).unwrap();
     let latent = step_input(step);
     let text = pipeline("text.embeds");
     let ids = ids(&spec);

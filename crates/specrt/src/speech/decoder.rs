@@ -9,6 +9,7 @@ pub struct HostDecoder {
     pub prefill: Plan,
     pub decode: Plan,
     weights: BTreeMap<String, Vec<f32>>,
+    linear: std::sync::Mutex<BTreeMap<(&'static str, Option<usize>), (Vec<f32>, Vec<f32>, usize, usize)>>,
     inputs: Vec<kir::Kernel>,
     pub bf16: bool,
 }
@@ -82,7 +83,7 @@ impl HostDecoder {
             weights.insert(n, v);
         }
         let inputs = crate::codegen::input_kernels(&spec, &kir::Target::sm_120())?;
-        Ok(HostDecoder { spec, prefill, decode, weights, inputs, bf16 })
+        Ok(HostDecoder { spec, prefill, decode, weights, linear: std::sync::Mutex::new(BTreeMap::new()), inputs, bf16 })
     }
 
     fn w(&self, name: &str) -> Result<&[f32]> {
@@ -187,6 +188,15 @@ impl HostDecoder {
     }
 
     pub fn linear_weights(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
+        if let Some(v) = self.linear.lock().unwrap().get(&(weight.name(), layer)) {
+            return Ok((v.0.clone(), v.1.clone(), v.2, v.3));
+        }
+        let built = self.build_linear(weight, layer)?;
+        self.linear.lock().unwrap().insert((weight.name(), layer), (built.0.clone(), built.1.clone(), built.2, built.3));
+        Ok(built)
+    }
+
+    fn build_linear(&self, weight: Weight, layer: Option<usize>) -> Result<(Vec<f32>, Vec<f32>, usize, usize)> {
         let s = crate::gemm::linear_shape(&self.spec, weight.name());
         let names = weight.tensors(&self.spec);
         let mut w = Vec::with_capacity(s.n * s.k);
